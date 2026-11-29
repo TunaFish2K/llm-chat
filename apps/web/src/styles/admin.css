@@ -1,16 +1,5 @@
 /* Login, inspector, trajectory, tasks, agents, connections and settings. */
 
-/* Login ----------------------------------------------------------------- */
-
-.login-screen {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100dvh;
-  padding: var(--space-4);
-  background: var(--bg);
-}
-
 .roleplay-mode-heading,
 .roleplay-preset-heading,
 .roleplay-block-heading {
@@ -246,53 +235,11 @@
   padding: var(--space-6) var(--space-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  background: var(--surface-1);
+  background: var(--surface-elevated);
   box-shadow: var(--shadow-3);
 }
 
-.login-card .login-brand {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  text-align: center;
-}
-
-.login-card .login-brand strong {
-  font-size: var(--text-xl);
-  font-weight: 650;
-}
-
-.login-card .login-brand span {
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-}
-
 /* Inspector -------------------------------------------------------------- */
-
-.inspector {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-  border-left: 1px solid var(--border);
-  background: var(--bg-deep);
-}
-
-.inspector > header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 10px var(--space-3) 10px var(--space-4);
-  border-bottom: 1px solid var(--border);
-}
-
-.inspector > header h3 {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--text-md);
-}
 
 .inspector-body {
   flex: 1 1 auto;
@@ -826,14 +773,16 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: 56px;
-  padding: 8px var(--space-3) 8px var(--space-4);
+  height: var(--header-h);
+  min-height: var(--header-h);
+  padding: 4px var(--space-3) 4px var(--space-4);
   border-bottom: 1px solid var(--border);
 }
 
 .inspector-header > div {
   display: grid;
   min-width: 0;
+  line-height: 1.25;
 }
 
 .inspector-header strong,
@@ -1061,7 +1010,7 @@ button.trajectory-step {
 }
 
 .conversation-tasks-toolbar {
-  min-height: 49px;
+  min-height: var(--header-h);
   padding: 8px var(--space-4);
   border-bottom: 1px solid var(--border);
 }
@@ -1100,10 +1049,33 @@ button.trajectory-step {
   width: min(100%, 960px);
 }
 
+.tabs-wrap {
+  position: relative;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tabs-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--bg));
+}
+
+.tabs-wrap .tabs {
+  border-bottom: 0;
+  padding-right: 32px;
+}
+
 .tabs {
   display: flex;
+  align-items: center;
   gap: 2px;
-  min-height: 43px;
+  min-height: 44px;
   padding: 5px var(--space-4) 0;
   overflow-x: auto;
   border-bottom: 1px solid var(--border);
@@ -1111,24 +1083,38 @@ button.trajectory-step {
   scrollbar-width: none;
 }
 
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab-group-divider {
+  width: 1px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 0 6px 4px;
+  background: var(--border-strong);
+}
+
 .tabs button,
 .tabs a,
 .tab {
   display: inline-flex;
   align-items: center;
-  min-height: 37px;
+  min-height: 36px;
   padding: 5px 11px;
   border: 0;
   border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   background: transparent;
   color: var(--text-muted);
   text-decoration: none;
   white-space: nowrap;
-  transition: color var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 
 .tabs a:hover,
 .tabs button:hover {
+  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -1136,7 +1122,7 @@ button.trajectory-step {
 .tabs button[aria-selected="true"],
 .tabs a.active,
 .tab.active {
-  border-bottom-color: var(--text);
+  border-bottom-color: var(--accent);
   color: var(--text);
   font-weight: 600;
 }

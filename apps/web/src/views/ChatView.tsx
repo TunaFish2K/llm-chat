@@ -364,6 +364,7 @@ export function ChatView({
                 <ArrowDown size={17} />
               </button>
             ) : null}
+            {expression ? <img className="roleplay-expression" src={assetUrl(expression.uri)} alt="" aria-hidden="true" /> : null}
       </div>
       <Composer
         reading={reading}
@@ -390,8 +391,6 @@ export function ChatView({
         onRoleplayStateChange={updateRoleplayState}
         onOpenRoleplay={openRoleplay}
       />
-
-      {expression ? <img className="roleplay-expression" src={assetUrl(expression.uri)} alt="" aria-hidden="true" /> : null}
 
       {view !== "chat" && conversation ? (
         <section className="conversation-overlay" aria-label={view === "tasks" ? t("TrajectoryView.background_tasks") : t("ChatView.activity")}>
@@ -461,11 +460,18 @@ function NewConversationWelcome({
   useLocale();
   const settings = useStore(appStore, (state) => state.settings);
   const agents = useStore(appStore, (state) => state.agents);
+  const models = useStore(appStore, (state) => state.models);
   const selected =
     agents.find((agent) => agent.id === agentId) ??
     agents.find((agent) => agent.id === settings?.lastAgentId) ??
     agents.find((agent) => agent.id === settings?.defaultAgentId) ??
     agents[0];
+  const activeModel = models.find((item) => item.id === (selected?.execution.modelId ?? selected?.lastSelectedModelId) && item.enabled);
+  const starters = [
+    { label: t("ChatView.starter_prompt_1_label"), text: t("ChatView.starter_prompt_1_text") },
+    { label: t("ChatView.starter_prompt_2_label"), text: t("ChatView.starter_prompt_2_text") },
+    { label: t("ChatView.starter_prompt_3_label"), text: t("ChatView.starter_prompt_3_text") }
+  ];
   const greetings = selected && settings ? greetingOptions(selected, settings) : [];
   const activeIndex = Math.max(0, greetings.findIndex((item) => item.sourceIndex === greetingIndex));
   const greeting = greetings[activeIndex];
@@ -501,6 +507,19 @@ function NewConversationWelcome({
       <AgentAvatar agent={selected} size="large" label={selected?.name ?? t("WorkspaceSidebar.new_conversation")} />
       <h1>{selected?.name ?? t("WorkspaceSidebar.new_conversation")}</h1>
       <p>{selected?.description || t("ChatView.choose_an_agent_and_model_then_start_a_conversation")}</p>
+      {activeModel ? <span className="welcome-model-pill" aria-hidden="true">{activeModel.displayName}</span> : null}
+      <div className="welcome-starters" role="group" aria-label={t("ChatView.starter_prompts_label")}>
+        {starters.map((starter) => (
+          <button
+            key={starter.label}
+            type="button"
+            className="welcome-starter"
+            onClick={() => window.dispatchEvent(new CustomEvent("llm-chat:insert-draft", { detail: { text: starter.text } }))}
+          >
+            {starter.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

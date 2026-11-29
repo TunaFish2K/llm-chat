@@ -890,7 +890,7 @@ function ModelEditor({ model, onClose, initialConnectionId }: { model: ModelDto 
       </Field>
       {model?.catalogMetadata ? <ModelCatalogDetails model={model} /> : null}
       <Field label={t("ConnectionsView.capabilities")}>
-        <div>
+        <div className="capability-grid">
           {getCAPABILITY_LABELS().map(([key, label]) => (
             <label key={key} className="checkbox-row">
               <input

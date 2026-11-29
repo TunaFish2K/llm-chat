@@ -1,10 +1,10 @@
 import { t, useLocale, localized } from "../../lib/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { offlineStore } from "../../lib/offline-history";
 import { useStore } from "../../lib/store";
 /** Small shared pieces of the conversation surface. */
 import type { ReactNode } from "react";
-import { Download, FileText, Share } from "lucide-react";
+import { Check, Clipboard, Copy, Download, FileText, Share } from "lucide-react";
 import type { AgentSummaryDto, FileAssetDto, ImageAssetDto } from "@llm-chat/contracts";
 import { toast, toastError } from "../../lib/app-state";
 import { openImagePreview } from "../../lib/image-preview";
@@ -159,4 +159,47 @@ export function CodeField({ label, value, danger = false }: { label: string; val
 export async function copyText(value: string): Promise<void> {
   await navigator.clipboard?.writeText(value);
   toast("success", localized("atoms.copied"));
+}
+
+/** Copies text with quiet inline checkmark feedback instead of a top toast banner. */
+export function CopyMessageAction({
+  label,
+  value,
+  icon = "copy",
+  disabled = false
+}: {
+  label: string;
+  value: string;
+  icon?: "copy" | "clipboard";
+  disabled?: boolean;
+}) {
+  useLocale();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const handleCopy = async () => {
+    if (disabled) return;
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1500);
+    } catch (error) {
+      toastError(error);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="act"
+      data-copied={copied || undefined}
+      onClick={() => void handleCopy()}
+      disabled={disabled}
+      aria-label={label}
+      title={copied ? t("MessageStream.copied_status") : label}
+    >
+      {copied ? <Check size={14} aria-hidden="true" /> : icon === "clipboard" ? <Clipboard size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {copied ? <span className="sr-only" role="status">{t("MessageStream.copied_status")}</span> : null}
+    </button>
+  );
 }

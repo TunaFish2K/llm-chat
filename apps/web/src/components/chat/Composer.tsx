@@ -129,6 +129,7 @@ export const Composer = memo(function Composer({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [typographyOpen, setTypographyOpen] = useState(false);
   const inputAreaRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -550,6 +551,34 @@ export const Composer = memo(function Composer({
   const toolbar = useComposerLayout();
   const holdSend = useHoldSend((steer) => void sendMessage(undefined, steer), conversation?.id);
   const keyHoldSend = useHoldSend((steer) => void sendMessage(undefined, steer), conversation?.id);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content"))) return;
+    if (!text) { el.style.height = ""; return; }
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
+  }, [text]);
+  useEffect(() => {
+    const onInsertDraft = (event: Event) => {
+      const value = (event as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof value !== "string") return;
+      setText(value);
+      persistDraft(value);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(value.length, value.length);
+      });
+    };
+    const onFocusComposer = () => { textareaRef.current?.focus(); };
+    window.addEventListener("llm-chat:insert-draft", onInsertDraft);
+    window.addEventListener("llm-chat:focus-composer", onFocusComposer);
+    return () => {
+      window.removeEventListener("llm-chat:insert-draft", onInsertDraft);
+      window.removeEventListener("llm-chat:focus-composer", onFocusComposer);
+    };
+  }, [conversation?.id]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Escape" && !event.repeat && !event.nativeEvent.isComposing) {
       if (keyHoldSend.pending()) { event.preventDefault(); keyHoldSend.cancel(); }
@@ -558,6 +587,10 @@ export const Composer = memo(function Composer({
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
+      if (uploading) {
+        if (!event.repeat) toast("info", localized("Composer.uploading_wait"));
+        return;
+      }
       if (!event.repeat) keyHoldSend.start();
     }
   };
@@ -605,6 +638,7 @@ export const Composer = memo(function Composer({
             <>
               <div className="composer-input-area" ref={inputAreaRef}>
               <textarea
+                ref={textareaRef}
                 className="composer-input"
                 aria-label={t("Composer.enter_a_message")}
                 placeholder={
@@ -664,6 +698,7 @@ export const Composer = memo(function Composer({
                   <Popover.Root modal={false} open={settingsOpen} onOpenChange={(open) => { if (open) setTypographyOpen(false); setSettingsOpen(open); }}>
                     {typographyOpen ? <Popover.Anchor virtualRef={inputAreaRef} /> : null}
                     <Popover.Trigger asChild><button type="button" className="chip composer-settings-trigger"
+                      data-has-overrides={Object.keys(overrides).length > 0 || undefined}
                       aria-label={t("Composer.more_settings")} title={t("Composer.more_settings")}>
                       <Settings2 size={26} />
                       {Object.keys(overrides).length ? <b>{Object.keys(overrides).length}</b> : null}
@@ -696,6 +731,7 @@ export const Composer = memo(function Composer({
                   <button
                     type="button"
                     className="send-button"
+                    data-holding={(holdSend.holding || keyHoldSend.holding) || undefined}
                     onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture?.(event.pointerId); holdSend.start(true); }}
                     onPointerUp={(event) => { const box = event.currentTarget.getBoundingClientRect();
                       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) holdSend.cancel(); else holdSend.finish(); }}

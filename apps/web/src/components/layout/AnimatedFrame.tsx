@@ -38,7 +38,7 @@ export class AnimatedFrame extends Component<Props, Record<string, never>, Snaps
           node.replaceWith(placeholder);
         });
         ghost.removeAttribute("id"); ghost.inert = true; ghost.setAttribute("aria-hidden", "true");
-        Object.assign(ghost.style, { position: "fixed", top: `${before.top}px`, left: `${before.left}px`, width: `${before.width}px`, height: `${before.height}px`, pointerEvents: "none", zIndex: "5" });
+        Object.assign(ghost.style, { position: "fixed", top: `${before.top}px`, left: `${before.left}px`, width: `${before.width}px`, height: `${before.height}px`, pointerEvents: "none", zIndex: "4" });
         exits.push({ element: ghost, before });
       }
     }
@@ -58,15 +58,20 @@ export class AnimatedFrame extends Component<Props, Record<string, never>, Snaps
       const offset = before ? before.left - after.left : 0;
       if (offset) this.animations.push(element.animate([{ transform: `translateX(${offset}px)` }, { transform: "translateX(0)" }], timing));
       if (element.matches(".workspace-sidebar, .inspector-panel") && after.width > (before?.width ?? 0)) {
-        this.animations.push(element.animate([{ clipPath: `inset(0 ${after.width - (before?.width ?? 0)}px 0 0)`, opacity: before ? 1 : 0 }, { clipPath: "inset(0 0 0 0)", opacity: 1 }], timing));
+        const delta = after.width - (before?.width ?? 0);
+        const startClip = element.matches(".inspector-panel") ? `inset(0 0 0 ${delta}px)` : `inset(0 ${delta}px 0 0)`;
+        this.animations.push(element.animate([{ clipPath: startClip, opacity: before ? 1 : 0 }, { clipPath: "inset(0 0 0 0)", opacity: 1 }], timing));
       }
     }
     for (const { element, before } of snapshot.exits) {
       if (typeof element.animate !== "function") continue;
       document.body.append(element); this.ghosts.push(element);
-      const remaining = element.matches(".workspace-sidebar") ? this.props.left : this.props.right;
+      const isInspector = element.matches(".inspector-panel");
+      const remaining = isInspector ? this.props.right : this.props.left;
+      const clipped = Math.max(0, before.width - remaining);
+      const endClip = isInspector ? `inset(0 0 0 ${clipped}px)` : `inset(0 ${clipped}px 0 0)`;
       const timing = { duration: this.duration(element, snapshot.mainDuration), easing: "cubic-bezier(.2,.7,.2,1)" };
-      const animation = element.animate([{ clipPath: "inset(0 0 0 0)", opacity: 1 }, { clipPath: `inset(0 ${Math.max(0, before.width - remaining)}px 0 0)`, opacity: 0 }], timing);
+      const animation = element.animate([{ clipPath: "inset(0 0 0 0)", opacity: 1 }, { clipPath: endClip, opacity: 0 }], timing);
       this.animations.push(animation);
       void animation.finished.then(() => element.remove(), () => element.remove());
     }

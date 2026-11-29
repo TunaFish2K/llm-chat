@@ -1,6 +1,7 @@
 import { displayError } from "../lib/error-display";
 import { t, useLocale } from "../lib/i18n";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Folder } from "lucide-react";
 import type { DirectoryListingDto } from "@llm-chat/contracts";
 import { ApiRequestError, endpoints } from "../lib/api";
 import { ErrorState, LoadingState, Modal } from "../lib/ui";
@@ -180,7 +181,8 @@ export function DirectoryPicker({
               .filter((entry) => entry.directory)
               .map((entry) => (
                 <button key={entry.path} className="dir-row" disabled={busy} onClick={() => void load(entry.path)}>
-                  📁 {entry.name}
+                  <Folder size={15} className="muted" aria-hidden="true" />
+                  <span>{entry.name}</span>
                 </button>
               ))}
             {listing.entries.filter((entry) => entry.directory).length === 0 ? (

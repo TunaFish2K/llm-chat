@@ -137,6 +137,7 @@ test("显示偏好在退出、登录页刷新和重新登录后保留", async ({
   const chosen = await readDisplay(page);
   await page.goto(`${AUTH_URL}/settings/security`);
   await page.getByRole("button", { name: "退出登录", exact: true }).click();
+  await page.getByRole("dialog", { name: "确认退出登录" }).getByRole("button", { name: "退出登录", exact: true }).click();
   await expect(page.getByLabel("访问密码")).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("访问密码")).toBeVisible();

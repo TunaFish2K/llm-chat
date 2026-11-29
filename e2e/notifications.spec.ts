@@ -176,6 +176,7 @@ test("退出登录清除现存通知并停止接收新通知", async ({ page, co
     await expect.poll(() => notifications(page)).toHaveLength(1);
     await page.goto(`${APP_URL}/settings/security`);
     await page.getByRole("button", { name: "退出登录", exact: true }).click();
+    await page.getByRole("dialog", { name: "确认退出登录" }).getByRole("button", { name: "退出登录", exact: true }).click();
     await expect(page.getByLabel("访问密码")).toBeVisible();
     await expect.poll(() => notifications(page)).toHaveLength(0);
     const second = await data.send();

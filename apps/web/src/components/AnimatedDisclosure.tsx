@@ -34,6 +34,19 @@ export function AnimatedDisclosure({ className, state, summary, children, open: 
   useLayoutEffect(() => {
     const element = body.current, root = details.current;
     if (!element || !root) return;
+    if (open && lazy && !mounted && revealAnimation.current) {
+      manual.current = false;
+      if (reduced || duration <= 0) {
+        element.style.height = "";
+        setVisible(true);
+      } else {
+        // Hold at 0px until lazy content mounts so we animate 0 -> scrollHeight in one smooth curve.
+        element.style.height = "0px";
+        root.open = true;
+        setVisible(true);
+      }
+      return;
+    }
     const shouldAnimate = (manual.current || (open && mounted && revealAnimation.current)) && !reduced && duration > 0;
     manual.current = false;
     if (mounted || !open) revealAnimation.current = false;
@@ -46,6 +59,11 @@ export function AnimatedDisclosure({ className, state, summary, children, open: 
     root.open = true;
     setVisible(true);
     const to = open ? element.scrollHeight : 0;
+    if (Math.abs(to - from) < 1) {
+      element.style.height = "";
+      setVisible(open);
+      return;
+    }
     let active = true;
     const animation = animate(element, { height: [from, to] }, { duration: duration / 1_000, ease: "easeOut" });
     void animation.then(() => {
@@ -59,7 +77,7 @@ export function AnimatedDisclosure({ className, state, summary, children, open: 
       animation.stop();
       element.style.height = `${height}px`;
     };
-  }, [open, reduced, mounted, duration]);
+  }, [open, reduced, mounted, duration, lazy]);
 
   return <details ref={details} className={className} data-state={state} data-expanded={open} open={visible}>
     <summary aria-expanded={open} aria-controls={id} onClick={event => {

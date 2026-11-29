@@ -214,6 +214,30 @@ describe("MCP tool mapping", () => {
     await expect(tool!.execute({}, new AbortController().signal)).rejects.toThrow("remote exploded");
     await harness.manager.close();
   });
+
+  it("maps Unicode and symbol server names to provider-safe, collision-free tool names", async () => {
+    const store = createStore();
+    store.createMcpServer({ name: "Obsidian仓库(Readonly)", url: "https://obsidian.example/mcp", headers: {}, enabled: true });
+    store.createMcpServer({ name: "笔记仓库", url: "https://notes-a.example/mcp", headers: {}, enabled: true });
+    store.createMcpServer({ name: "工作仓库", url: "https://notes-b.example/mcp", headers: {}, enabled: true });
+    const harness = managerHarness(store, [
+      fakeClient({ tools: [remoteTool("search_notes"), remoteTool(`very_long_tool_${"z".repeat(60)}`)] }),
+      fakeClient({ tools: [remoteTool("读取"), remoteTool("写入")] }),
+      fakeClient({ tools: [remoteTool("读取")] })
+    ]);
+
+    const tools = await harness.manager.tools();
+    expect(tools).toHaveLength(5);
+    const names = tools.map((tool) => tool.definition.name);
+    expect(new Set(names).size).toBe(5);
+    for (const name of names) {
+      expect(name).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+      expect(name.startsWith("mcp__")).toBe(true);
+    }
+    const obsidianSearch = tools.find((tool) => tool.label === "Obsidian仓库(Readonly) / search_notes");
+    expect(obsidianSearch?.definition.name).toMatch(/^mcp__Obsidian_Readonl_[0-9a-f]{6}__search_notes$/);
+    await harness.manager.close();
+  });
 });
 
 function createServer(store: Store, name: string, enabled = true, headers: Record<string, string> = {}) {

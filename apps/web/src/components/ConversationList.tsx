@@ -16,7 +16,7 @@ export const ConversationList = memo(function ConversationList({ groups, activeI
   const activeIndex = rows.findIndex(row => row.conversation?.id === activeId);
   const list = useVirtualizer({
     count: rows.length, getScrollElement: () => scroll.current,
-    estimateSize: index => rows[index]?.conversation ? 72 : 28,
+    estimateSize: index => rows[index]?.conversation ? 54 : 28,
     getItemKey: index => rows[index]!.key, overscan: 5, enabled: virtual,
     initialRect: { width: 320, height: 600 }, useFlushSync: false,
     useAnimationFrameWithResizeObserver: true

@@ -1,7 +1,7 @@
 import { useSearchNavigation } from "../useSearchNavigation";
 import { PopoverLayer } from "../../lib/motion";
 import { t, useLocale } from "../../lib/i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Popover } from "radix-ui";
 import { Bot, Check, Search, X } from "lucide-react";
 import type { AgentSummaryDto } from "@llm-chat/contracts";
@@ -25,8 +25,11 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
   useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const clipId = useId();
   const search = useRef<HTMLInputElement>(null);
   const selected = agents.find((agent) => agent.id === value);
+  useEffect(() => { setAvatarFailed(false); }, [selected?.id, selected?.updatedAt]);
   const matches = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
     return agents.filter((agent) => `${agent.name}\n${agent.description}`.toLocaleLowerCase().includes(normalized));
@@ -34,11 +37,26 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
   const navigation = useSearchNavigation({ ids: matches.map(agent => agent.id), query, open,
     selectedId: value, onSelect: id => { setOpen(false); if (id !== value) onChange(id); } });
   useEffect(() => { setOpen(false); }, [value, disabled]);
+  const triggerIcon = selected?.hasAvatar && !avatarFailed ? (
+    <svg width={26} height={26} viewBox="0 0 26 26" aria-hidden="true" className="agent-trigger-avatar">
+      <defs>
+        <clipPath id={clipId}><rect x="1" y="1" width="24" height="24" rx="7" /></clipPath>
+      </defs>
+      <image
+        href={assetUrl(`/api/agents/${selected.id}/avatar?t=${selected.updatedAt}`)}
+        x="1" y="1" width="24" height="24"
+        preserveAspectRatio="xMidYMid slice"
+        clipPath={`url(#${clipId})`}
+        onError={() => setAvatarFailed(true)}
+      />
+      <rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="currentColor" strokeOpacity="0.24" strokeWidth="1" />
+    </svg>
+  ) : <Bot size={26} aria-hidden="true" />;
   return <Popover.Root open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
     <Popover.Trigger asChild>
       <button type="button" className={menuItem ? "agent-menu-item" : "chip composer-agent-select agent-trigger"} aria-label={t("AgentPicker.select_agent")}
         title={selected?.name ?? t("AgentPicker.select_agent")} disabled={disabled || !agents.length}>
-        <Bot size={26} aria-hidden="true" />
+        {triggerIcon}
         {menuItem ? <span><strong>Agent</strong><small>{selected?.name ?? t("Composer.not_selected")}</small></span> : null}
       </button>
     </Popover.Trigger>

@@ -1523,8 +1523,17 @@ export type AppEvent =
   | { id: number; type: "resource-changed"; resource: "container-resources" | "agents" | "conversations" | "settings" | "connections" | "models" | "mcp" | "skills" | "plugins" | "tools" | "memories"; resourceId?: string };
 
 const mcpServerFields = {
-  name: z.string().trim().min(1).max(40).regex(/^[A-Za-z0-9]+$/, "名称只能包含英文字母和数字"),
-  url: z.string().url(),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .refine((value) => !/[\r\n\t]/.test(value), "名称不能包含换行或制表符"),
+  url: z
+    .string()
+    .trim()
+    .url("请输入有效的 HTTP/HTTPS 地址")
+    .refine((value) => /^https?:\/\//i.test(value), "URL 必须以 http:// 或 https:// 开头"),
   headers: z.record(z.string(), z.string().max(4096)),
   enabled: z.boolean()
 };

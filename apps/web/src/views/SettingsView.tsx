@@ -6,7 +6,7 @@ import { uploadManager } from "../lib/file-upload-manager";
 import { ContainerResourceSettings } from "../components/ContainerResourceSettings";
 import { displayStore, saveDisplayPreferences, useDisplayPreferences, type DisplayPreferences } from "../lib/local-display";
 import { toolLabel, toolDescription, toolError, skillName, skillDescription } from "../lib/catalog-i18n";
-import { useErrorState, displayError } from "../lib/error-display";
+import { useErrorState, displayError, extractValidationDetails } from "../lib/error-display";
 import { LanguagePicker } from "../components/LanguagePicker";
 import { t, useLocale, localized } from "../lib/i18n";
 import { OfflineHistorySettings } from "../components/OfflineHistorySettings";
@@ -16,7 +16,7 @@ import { NotificationSettings } from "../components/NotificationSettings";
 import { stopNotificationSession } from "../lib/notifications";
 import { clearOfflineHistory } from "../lib/offline-history";
 import { saveRequestRetries, useRequestPreferences } from "../lib/request-preferences";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Maximize2 } from "lucide-react";
 import type {
   AppSettings,
@@ -28,7 +28,7 @@ import type {
   ToolSettingsDto
 } from "@llm-chat/contracts";
 import { DEFAULT_MAX_IMAGE_UPLOAD_MIB, MAX_IMAGE_UPLOAD_MIB } from "@llm-chat/contracts";
-import { endpoints } from "../lib/api";
+import { ApiRequestError, endpoints } from "../lib/api";
 import { ChatTypographySettings } from "../components/ChatTypographySettings";
 import { AccentPicker } from "../components/AccentPicker";
 import {
@@ -92,19 +92,25 @@ export function SettingsView({ section }: { section: string }) {
       <div className="page-header mobile-redundant-title settings-page-title">
         <h2>{t("WorkspaceSidebar.settings")}</h2>
       </div>
-      <div className="tabs" data-toast-boundary role="tablist" aria-label={t("SettingsView.settings_sections")}>
-        {getSECTIONS().map(([key, label]) => (
-          <a
-            key={key}
-            role="tab"
-            aria-selected={active === key}
-            className={active === key ? "active" : ""}
-            href={routes.settings(key)}
-            onClick={linkClick(routes.settings(key))}
-          >
-            {label}
-          </a>
-        ))}
+      <div className="tabs-wrap" data-toast-boundary>
+        <div className="tabs" role="tablist" aria-label={t("SettingsView.settings_sections")}>
+          {getSECTIONS().map(([key, label]) => (
+            <Fragment key={key}>
+              {key === "connections" || key === "container-resources" ? (
+                <span className="tab-group-divider" aria-hidden="true" />
+              ) : null}
+              <a
+                role="tab"
+                aria-selected={active === key}
+                className={active === key ? "active" : ""}
+                href={routes.settings(key)}
+                onClick={linkClick(routes.settings(key))}
+              >
+                {label}
+              </a>
+            </Fragment>
+          ))}
+        </div>
       </div>
       {active === "connections" ? (
         <ConnectionsView embedded />
@@ -387,6 +393,8 @@ function SecuritySection() {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [confirmLogout, setConfirmLogout] = useState<null | "local" | "provider">(null);
+  const [providerLogoutNotice, setProviderLogoutNotice] = useState(false);
 
   const changePassword = async () => {
     setBusy(true);
@@ -412,7 +420,10 @@ function SecuritySection() {
       if (identityProvider) {
         const result = await endpoints.logoutIdentityProvider();
         if (result.url) { window.location.assign(result.url); return; }
-        window.alert(t("Auth.provider_logout_unavailable"));
+        setConfirmLogout(null);
+        setBusy(false);
+        setProviderLogoutNotice(true);
+        return;
       } else await endpoints.logout();
       window.location.reload();
     } catch (error) {
@@ -464,9 +475,31 @@ function SecuritySection() {
       <div className="card">
         <h3>{t("SettingsView.sign_out")}</h3>
         <p className="small muted">{t("Auth.local_logout_hint")}</p>
-        <button className="btn danger" disabled={busy} onClick={() => void logout()}>{t("SettingsView.sign_out")}</button>
-        {session?.method === "oidc" ? <button className="btn" disabled={busy} onClick={() => void logout(true)}>{t("Auth.provider_logout")}</button> : null}
+        <div className="row">
+          <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmLogout("local")}>{t("SettingsView.sign_out")}</button>
+          {session?.method === "oidc" ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirmLogout("provider")}>{t("Auth.provider_logout")}</button> : null}
+        </div>
       </div>
+      <Presence>{confirmLogout ? (
+        <ConfirmModal
+          title={t("SettingsView.logout_confirm_title")}
+          message={t("SettingsView.logout_confirm_message")}
+          confirmLabel={t("SettingsView.logout_confirm_action")}
+          danger
+          busy={busy}
+          onClose={() => setConfirmLogout(null)}
+          onConfirm={() => void logout(confirmLogout === "provider")}
+        />
+      ) : null}</Presence>
+      <Presence>{providerLogoutNotice ? (
+        <Modal
+          title={t("SettingsView.sign_out")}
+          onClose={() => window.location.reload()}
+          footer={<button type="button" className="btn primary" onClick={() => window.location.reload()}>{t("index.confirm")}</button>}
+        >
+          <p>{t("Auth.provider_logout_unavailable")}</p>
+        </Modal>
+      ) : null}</Presence>
     </div>
   );
 }
@@ -1140,6 +1173,15 @@ function McpSection() {
   );
 }
 
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function McpEditor({
   server,
   onClose,
@@ -1155,11 +1197,32 @@ function McpEditor({
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([]);
   const [error, setError] = useErrorState(null);
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string | undefined; url?: string | undefined }>({});
   const [busy, setBusy] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
 
   const save = async () => {
+    const trimmedName = name.trim();
+    const trimmedUrl = url.trim();
+    const nextFieldErrors: { name?: string; url?: string } = {};
+    if (!trimmedName || trimmedName.length > 60 || /[\r\n\t]/.test(trimmedName)) {
+      nextFieldErrors.name = t("SettingsView.mcp_name_invalid");
+    }
+    if (!isValidHttpUrl(trimmedUrl)) {
+      nextFieldErrors.url = t("SettingsView.mcp_url_invalid");
+    }
+    if (nextFieldErrors.name || nextFieldErrors.url) {
+      setFieldErrors(nextFieldErrors);
+      setError(nextFieldErrors.name ?? nextFieldErrors.url ?? null);
+      if (nextFieldErrors.name) nameInputRef.current?.focus();
+      else urlInputRef.current?.focus();
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setFieldErrors({});
     try {
       const headerRecord: Record<string, string> = {};
       for (const header of headers) {
@@ -1167,18 +1230,27 @@ function McpEditor({
       }
       if (server) {
         await endpoints.updateMcpServer(server.id, {
-          name: name.trim(),
-          url: url.trim(),
+          name: trimmedName,
+          url: trimmedUrl,
           enabled,
           ...(headers.length > 0 ? { headers: headerRecord } : {})
         });
       } else {
-        await endpoints.createMcpServer({ name: name.trim(), url: url.trim(), enabled, headers: headerRecord });
+        await endpoints.createMcpServer({ name: trimmedName, url: trimmedUrl, enabled, headers: headerRecord });
       }
       void onSaved().catch(toastError);
       toast("success", localized("SettingsView.mcp_server_saved"));
       onClose();
     } catch (cause) {
+      if (cause instanceof ApiRequestError && cause.details !== undefined) {
+        const { fields } = extractValidationDetails(cause.details);
+        const serverFields: { name?: string; url?: string } = {};
+        if (fields.name?.[0]) serverFields.name = fields.name[0];
+        if (fields.url?.[0]) serverFields.url = fields.url[0];
+        setFieldErrors(serverFields);
+        if (serverFields.name) nameInputRef.current?.focus();
+        else if (serverFields.url) urlInputRef.current?.focus();
+      }
       setError(cause instanceof Error ? cause : t("SettingsView.could_not_save"));
     } finally {
       setBusy(false);
@@ -1202,17 +1274,35 @@ function McpEditor({
         </p>
       ) : null}
       <div className="grid-2">
-        <Field label={t("SettingsView.name")} hint={t("SettingsView.use_only_english_letters_and_numbers")} htmlFor="mcp-name">
-          <input id="mcp-name" className="input" value={name} onChange={(event) => setName(event.target.value)} />
+        <Field label={t("SettingsView.name")} hint={fieldErrors.name ? undefined : t("SettingsView.mcp_name_hint")} htmlFor="mcp-name">
+          <input
+            ref={nameInputRef}
+            id="mcp-name"
+            className="input"
+            autoFocus={!server}
+            aria-invalid={fieldErrors.name ? true : undefined}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+              if (fieldErrors.name) setFieldErrors((current) => ({ ...current, name: undefined }));
+            }}
+          />
+          {fieldErrors.name ? <span className="field-error">{fieldErrors.name}</span> : null}
         </Field>
         <Field label="URL" htmlFor="mcp-url">
           <input
+            ref={urlInputRef}
             id="mcp-url"
             className="input mono"
             placeholder="https://example.com/mcp"
+            aria-invalid={fieldErrors.url ? true : undefined}
             value={url}
-            onChange={(event) => setUrl(event.target.value)}
+            onChange={(event) => {
+              setUrl(event.target.value);
+              if (fieldErrors.url) setFieldErrors((current) => ({ ...current, url: undefined }));
+            }}
           />
+          {fieldErrors.url ? <span className="field-error">{fieldErrors.url}</span> : null}
         </Field>
       </div>
       <label className="checkbox-row">

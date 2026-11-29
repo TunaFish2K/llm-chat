@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Client, SSEClientTransport, StreamableHTTPClientTransport, type Transport } from "@modelcontextprotocol/client";
 import { describeNetworkError } from "@llm-chat/providers";
 import type { Store } from "./database";
@@ -49,13 +50,16 @@ export class McpManager {
 
   async tools(): Promise<ServerTool[]> {
     const result: ServerTool[] = [];
+    const usedNames = new Set<string>();
     for (const server of this.store.listMcpServers().filter((item) => item.enabled)) {
       try {
         const session = await this.session(server.id);
         const listed = await session.client.listTools(undefined, { timeout: 60_000 });
         this.store.setMcpServerError(server.id, null);
+        const prefix = `mcp__${serverToolPrefix(server)}__`;
+        const maxRemoteLen = Math.max(8, Math.min(48, 64 - prefix.length));
         for (const remote of listed.tools) {
-          const name = `mcp__${server.name}__${normalizeName(remote.name)}`;
+          const name = deduplicateToolName(`${prefix}${normalizeName(remote.name, maxRemoteLen)}`, usedNames);
           result.push({
             definition: {
               name,
@@ -135,8 +139,30 @@ export class McpManager {
   }
 }
 
-function normalizeName(value: string): string {
-  return value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) || "tool";
+function serverToolPrefix(server: { id: string; name: string }): string {
+  if (/^[A-Za-z0-9]+$/.test(server.name) && server.name.length <= 40) return server.name;
+  const ascii = server.name.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 16).replace(/_+$/, "");
+  const hash = createHash("sha256").update(server.id).digest("hex").slice(0, 6);
+  return ascii ? `${ascii}_${hash}` : `s_${hash}`;
+}
+
+function normalizeName(value: string, maxLength = 48): string {
+  return value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, maxLength) || "tool";
+}
+
+function deduplicateToolName(base: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  for (let index = 2; ; index += 1) {
+    const suffix = `_${index}`;
+    const candidate = `${base.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
 }
 
 function toolResultText(output: { content: unknown[]; structuredContent?: unknown }): string {

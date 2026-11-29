@@ -18,7 +18,10 @@ export class ApiRequestError extends Error {
     super(message);
     this.name = "ApiRequestError";
     const raw = message;
-    Object.defineProperty(this, "message", { configurable: true, get: () => displayError({ message: raw, ...(i18n ? { i18n } : {}) }) });
+    Object.defineProperty(this, "message", {
+      configurable: true,
+      get: () => displayError({ message: raw, ...(i18n ? { i18n } : {}), ...(details !== undefined ? { details } : {}) })
+    });
   }
 }
 

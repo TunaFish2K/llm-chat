@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   TerminalSquare
 } from "lucide-react";
 import type { ConversationDto } from "@llm-chat/contracts";
@@ -112,6 +113,7 @@ export function ConversationHeader({
             title={displayedConversation?.title}
           >
             <strong>{displayedConversation?.title || t("WorkspaceSidebar.new_conversation")}</strong>
+            {displayedConversation ? <Pencil size={13} className="conversation-title-edit" aria-hidden="true" /> : null}
           </button>
         )}
       </div>

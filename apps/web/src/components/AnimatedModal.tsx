@@ -55,9 +55,18 @@ function ModalContent({ title, onClose, children, footer, wide, fullscreen }: Mo
   }, []);
 
   useEffect(() => {
-    if (present && !ref.current?.contains(document.activeElement)) {
-      (ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? ref.current)?.focus({ preventScroll: true });
-    }
+    const root = ref.current;
+    if (!present || !root || root.contains(document.activeElement)) return;
+    const firstFocusable = (container: Element | null) =>
+      container
+        ? [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].find((element) => !element.closest("[inert]")) ?? null
+        : null;
+    const auto = root.querySelector<HTMLElement>("[autofocus], [data-autofocus]");
+    const focusTarget =
+      (auto && !auto.closest("[inert]") && !auto.hasAttribute("disabled") ? auto : null) ??
+      firstFocusable(root) ??
+      root;
+    focusTarget.focus({ preventScroll: true });
   }, [present]);
 
   return <m.div className="modal-backdrop" data-exiting={!present || undefined}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { RefreshCw, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, Info, RefreshCw, X } from "lucide-react";
 import { m, Presence, useIsPresent, useReducedMotion } from "../../lib/motion";
 import { useAnimationDuration } from "../../lib/animation-preferences";
 import { displayError } from "../../lib/error-display";
@@ -139,11 +139,17 @@ function ToastItem({ item, expanded, onExpand, onDismiss }: { item: Toast; expan
     observer.observe(element); measure();
     return () => observer.disconnect();
   }, [text, expanded]);
+  const icon = item.kind === "success"
+    ? <CheckCircle2 size={15} aria-hidden="true" />
+    : item.kind === "error"
+      ? <CircleAlert size={15} aria-hidden="true" />
+      : <Info size={15} aria-hidden="true" />;
   return <m.div className={`toast ${item.kind}`} data-toast-id={item.id} role={item.kind === "error" ? "alert" : "status"}
     aria-hidden={!present || undefined} inert={!present || undefined}
     initial={{ opacity: reduced || !enter ? 1 : 0, y: reduced || !enter ? 0 : -4 }}
     animate={{ opacity: 1, y: 0, transition: { duration: reduced ? 0 : enter } }}
     exit={{ opacity: 0, transition: { duration: reduced ? 0 : exit } }}>
+    <span className="toast-icon" aria-hidden="true">{icon}</span>
     <div className="toast-body">
       <span ref={ref} id={messageId} className="toast-message" data-expanded={expanded || undefined}>{text}</span>
       {item.count > 1 ? <span className="toast-count" aria-label={t("ToastStack.repeated", { count: item.count })}>×{item.count}</span> : null}

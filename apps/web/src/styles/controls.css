@@ -156,6 +156,11 @@
   color: var(--text-faint);
 }
 
+.field-error {
+  font-size: var(--text-xs);
+  color: var(--err);
+}
+
 .input,
 .select,
 .textarea {
@@ -168,6 +173,13 @@
   color: var(--text);
   font-size: var(--text-md);
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.input[aria-invalid="true"],
+.select[aria-invalid="true"],
+.textarea[aria-invalid="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px var(--err-soft);
 }
 
 .expandable-textarea-preview {
@@ -292,19 +304,107 @@
   margin: 8px 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
+  cursor: pointer;
 }
 
-.checkbox-row input {
-  margin-top: 3px;
-  accent-color: var(--accent);
+.checkbox-row:has(input:disabled),
+.check-row:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
+.checkbox-row input[type="checkbox"],
 .check-row input[type="checkbox"],
+.selection-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--surface-inset);
+  accent-color: var(--accent);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.checkbox-row input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+.checkbox-row input[type="checkbox"]:hover:not(:disabled),
+.check-row input[type="checkbox"]:hover:not(:disabled),
+.selection-checkbox:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border-strong));
+}
+
+.checkbox-row input[type="checkbox"]:checked,
+.checkbox-row input[type="checkbox"]:indeterminate,
+.check-row input[type="checkbox"]:checked,
+.check-row input[type="checkbox"]:indeterminate,
+.selection-checkbox:checked,
+.selection-checkbox:indeterminate {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.checkbox-row input[type="checkbox"]:checked::after,
+.check-row input[type="checkbox"]:checked::after,
+.selection-checkbox:checked::after {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  margin-top: -1.5px;
+  border: solid var(--text-invert);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.checkbox-row input[type="checkbox"]:indeterminate::after,
+.check-row input[type="checkbox"]:indeterminate::after,
+.selection-checkbox:indeterminate::after {
+  content: "";
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-invert);
+}
+
+.checkbox-row input[type="checkbox"]:disabled,
+.check-row input[type="checkbox"]:disabled,
+.selection-checkbox:disabled {
+  cursor: not-allowed;
+}
+
 .switch input {
   width: 15px;
   height: 15px;
   accent-color: var(--accent);
   cursor: pointer;
+}
+
+.capability-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 2px 14px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+.capability-grid .checkbox-row {
+  margin: 5px 0;
+  align-items: center;
+}
+
+.capability-grid .checkbox-row input[type="checkbox"] {
+  margin-top: 0;
 }
 
 .switch-control {
@@ -564,8 +664,8 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
-  background: rgb(0 0 0 / 55%);
-
+  background: rgb(0 0 0 / 56%);
+  backdrop-filter: blur(3px);
 }
 
 .modal {
@@ -575,7 +675,7 @@
   max-height: min(88dvh, 900px);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
-  background: var(--surface-1);
+  background: var(--surface-elevated);
   box-shadow: var(--shadow-3);
   overflow: hidden;
 }
@@ -1332,7 +1432,9 @@
   max-height: min(60dvh, 520px);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  background: var(--surface-1);
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-3);
   overflow: hidden;
   animation: fade-rise var(--motion-popover-enter, 180ms) var(--ease);

@@ -10,8 +10,6 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
-  Clipboard,
-  Copy,
   Gauge,
   GitFork,
   LoaderCircle,
@@ -31,7 +29,7 @@ import type { InspectionTarget } from "../../lib/inspection";
 import { Markdown } from "../../lib/markdown";
 import { useStore } from "../../lib/store";
 import { StatusTag } from "../ui";
-import { AssetGallery, copyText, MessageAction } from "./atoms";
+import { AssetGallery, CopyMessageAction, MessageAction } from "./atoms";
 import { activeGeneration, answerText, groupTimeline, type ImageJobsByToolCall, type ProcessEntry } from "./model";
 import type { Submission, SubmissionActions } from "../../lib/submission";
 
@@ -93,9 +91,7 @@ export const MessageItem = memo(function MessageItem({
           {submission && !pending ? <span className="message-request-state danger" role="alert" aria-label={error ? displayError(error) : t("Composer.submission_unknown")}
             title={error ? displayError(error) : t("Composer.submission_unknown")}><CircleAlert size={13} /></span> : null}
         </>} liveAction={submission ? <MessageAction label={t("CancelGenerationButton.stop_generation")} danger onClick={() => submission.actions.cancel(submission.value)}><Square size={14} fill="currentColor" /></MessageAction> : null}>
-          <MessageAction label={t("MessageStream.copy_message")} onClick={() => void copyText(message.text ?? "")}>
-            <Copy size={14} />
-          </MessageAction>
+          <CopyMessageAction label={t("MessageStream.copy_message")} value={message.text ?? ""} icon="copy" disabled={!message.text?.trim()} />
           <MessageAction label={t("dialogs.edit_and_branch")} disabled={!submission && callbacks.branching} onClick={() => submission ? submission.actions.edit(submission.value) : callbacks.onEdit(message)}>
             <Pencil size={14} />
           </MessageAction>
@@ -127,7 +123,7 @@ export const MessageItem = memo(function MessageItem({
         <>
           <Markdown text={message.text} />
           <MessageFooter metadata={<span>{generatedAgent?.name ?? t("MessageStream.assistant")} · {message.greeting ? t("ChatView.greeting") : t("MessageStream.previous_reply")} · {formatTime(message.createdAt)}</span>}>
-              <MessageAction label={t("MessageStream.copy_reply")} onClick={() => void copyText(message.text ?? "")}><Clipboard size={14} /></MessageAction>
+              <CopyMessageAction label={t("MessageStream.copy_reply")} value={message.text ?? ""} icon="clipboard" />
                 {message.greeting && message.greeting.variants.length > 1 ? (
                   <VersionSwitcher
                     label={t("ChatView.greeting_selector")}
@@ -305,9 +301,7 @@ function GenerationTimeline({
           <time className="reply-timestamp">{formatTime(message.createdAt)}</time>
         </>}>
           {answer ? (
-            <MessageAction label={t("MessageStream.copy_reply")} onClick={() => void copyText(answer)}>
-              <Clipboard size={14} />
-            </MessageAction>
+            <CopyMessageAction label={t("MessageStream.copy_reply")} value={answer} icon="clipboard" />
           ) : null}
           {!busy ? (
             <>

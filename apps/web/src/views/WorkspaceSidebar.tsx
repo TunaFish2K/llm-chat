@@ -38,6 +38,7 @@ interface WorkspaceSidebarProps {
   compact: boolean;
   onClose?: () => void;
   onNavigate?: (path: string) => void;
+  onOpenSearch?: () => void;
   onToggleCompact?: () => void;
 }
 
@@ -51,6 +52,7 @@ function ConversationWorkspaceSidebar({
   compact,
   onClose,
   onNavigate,
+  onOpenSearch,
   onToggleCompact
 }: WorkspaceSidebarProps) {
   useLocale();
@@ -62,6 +64,10 @@ function ConversationWorkspaceSidebar({
   const cachedIds = useStore(offlineStore, (state) => state.cachedIds);
   const conversations = useStore(appStore, (state) => state.conversations);
   const [searchOpen, setSearchOpen] = useState(false);
+  const triggerSearch = () => {
+    if (onOpenSearch) onOpenSearch();
+    else setSearchOpen(true);
+  };
   const [renaming, setRenaming] = useState<ConversationDto | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [deleting, setDeleting] = useState<ConversationDto | null>(null);
@@ -126,7 +132,7 @@ function ConversationWorkspaceSidebar({
               <img src="/icons/icon-192-v2.png" width={28} height={28} alt="" />
               <span>Chat</span>
             </a>
-            <div className="sidebar-header-actions"><button className="icon-button" aria-label={t("WorkspaceSidebar.search_conversations")} title={t("WorkspaceSidebar.search_conversations")} onClick={() => setSearchOpen(true)}><Search size={18} /></button>
+            <div className="sidebar-header-actions"><button className="icon-button" aria-label={t("WorkspaceSidebar.search_conversations")} title={`${t("WorkspaceSidebar.search_conversations")} (⌘K)`} onClick={triggerSearch}><Search size={18} /></button>
             {onClose ? (
               <button className="icon-button" onClick={onClose} aria-label={t("App.close_navigation")} title={t("App.close_navigation")}><X size={18} /></button>
             ) : onToggleCompact ? (
@@ -139,7 +145,7 @@ function ConversationWorkspaceSidebar({
       {compact ? (
         <>
           <nav className="sidebar-rail-primary" aria-label={t("WorkspaceSidebar.main_actions")}>
-            <button className="sidebar-rail-button" aria-label={t("WorkspaceSidebar.search_conversations")} title={t("WorkspaceSidebar.search_conversations")} onClick={() => setSearchOpen(true)}><Search size={18} /></button>
+            <button className="sidebar-rail-button" aria-label={t("WorkspaceSidebar.search_conversations")} title={`${t("WorkspaceSidebar.search_conversations")} (⌘K)`} onClick={triggerSearch}><Search size={18} /></button>
             <button className="sidebar-rail-button primary" onClick={() => open(routes.chat())} aria-label={t("WorkspaceSidebar.new_conversation")} title={t("WorkspaceSidebar.new_conversation")}>
               <SquarePen size={18} />
             </button>
@@ -191,14 +197,14 @@ function ConversationWorkspaceSidebar({
           </nav>
 
         </div>
-      <Presence>{searchOpen ? <ConversationSearch onClose={() => setSearchOpen(false)} onNavigate={open} /> : null}</Presence>
+      <Presence>{!onOpenSearch && searchOpen ? <ConversationSearch onClose={() => setSearchOpen(false)} onNavigate={open} /> : null}</Presence>
       <Presence>{renaming ? (
         <Modal
           title={t("WorkspaceSidebar.rename_conversation")}
           onClose={() => setRenaming(null)}
           footer={<><button className="button secondary" onClick={() => setRenaming(null)}>{t("WorkspaceSidebar.cancel")}</button><button className="button primary" disabled={busy || !renameValue.trim()} onClick={() => void rename()}>{t("WorkspaceSidebar.save")}</button></>}
         >
-          <label className="field"><span>{t("WorkspaceSidebar.conversation_title")}</span><input className="input" aria-label={t("WorkspaceSidebar.conversation_title")} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void rename(); }} /></label>
+          <label className="field"><span>{t("WorkspaceSidebar.conversation_title")}</span><input className="input" autoFocus aria-label={t("WorkspaceSidebar.conversation_title")} value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void rename(); }} /></label>
         </Modal>
       ) : null}</Presence>
       <Presence>{deleting ? (
@@ -297,7 +303,7 @@ function ImageWorkspaceSidebar({ route, compact, onClose, onNavigate, onToggleCo
     </div>}
 
     <Presence>{renaming ? <Modal title={t("ImageStudio.rename_session")} onClose={() => setRenaming(null)} footer={<><button className="button secondary" onClick={() => setRenaming(null)}>{t("WorkspaceSidebar.cancel")}</button><button className="button primary" disabled={busy || !renameValue.trim()} onClick={() => void rename()}>{t("WorkspaceSidebar.save")}</button></>}>
-      <label className="field"><span>{t("ImageStudio.session_title")}</span><input className="input" value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void rename(); }} /></label>
+      <label className="field"><span>{t("ImageStudio.session_title")}</span><input className="input" autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void rename(); }} /></label>
     </Modal> : null}</Presence>
     <Presence>{deleting ? <ConfirmModal title={t("ImageStudio.delete_session")} message={t("ImageStudio.delete_session_message", { value1: deleting.title })} confirmLabel={t("ImageStudio.delete_session")} danger busy={busy} onClose={() => setDeleting(null)} onConfirm={() => void remove()} /> : null}</Presence>
   </aside>;

@@ -32,6 +32,7 @@ test.describe("认证", () => {
 
     await page.goto(`${AUTH_URL}/settings/security`);
     await page.getByRole("button", { name: "退出登录" }).click();
+    await page.getByRole("dialog", { name: "确认退出登录" }).getByRole("button", { name: "退出登录", exact: true }).click();
     await expect(page.getByLabel("访问密码")).toBeVisible();
   });
 });
@@ -900,12 +901,23 @@ test.describe("设置分区", () => {
     await expect(page.getByRole("heading", { name: "长期记忆" })).toBeVisible();
   });
 
-  test("MCP 服务表单校验名称", async ({ page }) => {
+  test("MCP 服务表单校验并支持中文与符号名称", async ({ page }) => {
     await gotoPath(page, "/settings/mcp");
     await page.getByRole("button", { name: "添加服务" }).click();
-    await page.getByLabel("名称").fill("bad name!");
-    await page.getByLabel("URL").fill("https://example.com/mcp");
-    await page.getByRole("button", { name: "保存" }).click();
-    await expect(page.getByRole("dialog", { name: "添加 MCP 服务" }).getByRole("alert")).toHaveText("请求参数无效");
+    const dialog = page.getByRole("dialog", { name: "添加 MCP 服务" });
+    await dialog.getByLabel("名称").fill("Obsidian仓库(Readonly)");
+    await dialog.getByLabel("URL").fill("not-a-url");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("http://");
+    await expect(dialog.getByLabel("URL")).toHaveAttribute("aria-invalid", "true");
+
+    await dialog.getByLabel("URL").fill("http://127.0.0.1:18530/api/mcp");
+    await dialog.getByRole("button", { name: "保存" }).click();
+    await expect(dialog).toBeHidden();
+    const row = page.locator(".list-row", { hasText: "Obsidian仓库(Readonly)" });
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: "删除" }).click();
+    await page.getByRole("dialog", { name: /删除 MCP 服务/ }).getByRole("button", { name: "删除" }).click();
+    await expect(row).toBeHidden();
   });
 });

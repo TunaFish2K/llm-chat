@@ -16,13 +16,17 @@ export function VirtualMessageList({ messages, scroller, following, renderMessag
   const [primed, setPrimed] = useState(false);
   const estimate = useCallback((index: number) => messages[index]?.role === "user" ? 120 : 280, [messages]);
   const itemKey = useCallback((index: number) => messages[index]!.id, [messages]);
-  const initialOffset = useMemo(() => Math.max(0, messages.reduce((total, message) => total + (message.role === "user" ? 120 : 280), 0) - 600), []);
+  const initialRect = useMemo(() => ({
+    width: scroller.current?.clientWidth || scroller.current?.offsetWidth || 360,
+    height: scroller.current?.clientHeight || scroller.current?.offsetHeight || 600
+  }), []);
+  const initialOffset = useMemo(() => Math.max(0, messages.reduce((total, message) => total + (message.role === "user" ? 120 : 280), 0) - initialRect.height), []);
   const list = useVirtualizer({
     count: messages.length,
     getScrollElement: () => scroller.current,
     getItemKey: itemKey,
     estimateSize: estimate,
-    initialRect: { width: 360, height: 600 },
+    initialRect,
     initialOffset,
     scrollMargin: margin,
     overscan: 1,
@@ -51,7 +55,7 @@ export function VirtualMessageList({ messages, scroller, following, renderMessag
     observer.observe(scroll);
     return () => observer.disconnect();
   }, [primed, scroller]);
-  return <div ref={container} className="message-virtual-list" data-message-count={messages.length} style={{ height: primed ? list.getTotalSize() : initialOffset + 600 }}>
+  return <div ref={container} className="message-virtual-list" data-message-count={messages.length} style={{ height: primed ? list.getTotalSize() : initialOffset + initialRect.height }}>
     {!primed ? <div className="message-history-loading"><LoadingState /></div> : null}
     {list.getVirtualItems().map(item => <div
       key={item.key}

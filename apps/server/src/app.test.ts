@@ -1466,6 +1466,14 @@ describe("server API", () => {
     expect(test).toHaveBeenCalledWith(first.id);
     expect((await app.inject({ method: "POST", url: "/api/mcp/servers/missing/test" })).statusCode).toBe(404);
 
+    const unicodeCreate = await app.inject({ method: "POST", url: "/api/mcp/servers", payload: {
+      name: "Obsidian仓库(Readonly)", url: "http://127.0.0.1:18530/api/mcp", headers: {}, enabled: true
+    } });
+    expect(unicodeCreate.statusCode).toBe(201);
+    const unicodeServer = unicodeCreate.json();
+    expect(unicodeServer).toMatchObject({ name: "Obsidian仓库(Readonly)", url: "http://127.0.0.1:18530/api/mcp" });
+    expect((await app.inject({ method: "DELETE", url: `/api/mcp/servers/${unicodeServer.id}` })).statusCode).toBe(204);
+
     expect((await app.inject({ method: "DELETE", url: `/api/mcp/servers/${first.id}` })).statusCode).toBe(204);
     expect((await app.inject({ method: "DELETE", url: `/api/mcp/servers/${first.id}` })).statusCode).toBe(404);
     expect((await app.inject({ method: "GET", url: "/api/mcp/servers" })).json()).toEqual([expect.objectContaining({ id: second.id })]);

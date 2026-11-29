@@ -86,8 +86,10 @@ export function ReasoningPicker(props: ReasoningControlProps) {
     }
   }, [open, props.disabled]);
   const state = reasoningControl(props);
+  const active = state.current.mode === "effort" && state.current.value !== "none";
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild><button ref={trigger} type="button" className="chip reasoning-trigger" disabled={props.disabled}
+      data-active={active || undefined}
       aria-label={t("ReasoningPicker.reasoning_effort", { value1: state.label })} title={t("ReasoningPicker.reasoning_effort", { value1: state.label })}>
       <Lightbulb size={18} />
     </button></Popover.Trigger>

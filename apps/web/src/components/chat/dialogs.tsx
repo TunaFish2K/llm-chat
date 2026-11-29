@@ -55,6 +55,7 @@ export function EditForkDialog({
         <textarea
           className="textarea"
           rows={7}
+          autoFocus
           aria-label={t("dialogs.edited_message")}
           value={text}
           onChange={(event) => setText(event.target.value)}

@@ -4,7 +4,7 @@ import { offlineStore } from "../lib/offline-history";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { endpoints } from "../lib/api";
+import { ApiRequestError, endpoints } from "../lib/api";
 import * as pwa from "../lib/pwa";
 import { appStore } from "../lib/app-state";
 import { SettingsView } from "./SettingsView";
@@ -424,5 +424,58 @@ describe("SettingsView", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("连接名称已存在");
     expect(screen.getByRole("dialog", { name: "新建连接" })).toBeInTheDocument();
+  });
+
+  it("validates MCP URL client-side, submits Unicode names, and surfaces backend validation details", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(endpoints, "mcpServers").mockResolvedValue([]);
+    const create = vi.spyOn(endpoints, "createMcpServer")
+      .mockRejectedValueOnce(new ApiRequestError(
+        400,
+        "validation_error",
+        "请求参数无效",
+        { errors: [], properties: { name: { errors: ["名称只能包含英文字母和数字"] } } },
+        { key: "error.validation" }
+      ))
+      .mockResolvedValueOnce({
+        id: "mcp-obsidian",
+        name: "Obsidian仓库(Readonly)",
+        url: "http://127.0.0.1:18530/api/mcp",
+        headerNames: [],
+        enabled: true,
+        lastError: null,
+        createdAt: 1,
+        updatedAt: 1
+      });
+
+    render(<SettingsView section="mcp" />);
+    await user.click(await screen.findByRole("button", { name: "添加服务" }));
+    const dialog = screen.getByRole("dialog", { name: "添加 MCP 服务" });
+    const nameInput = within(dialog).getByLabelText("名称");
+    const urlInput = within(dialog).getByLabelText("URL");
+
+    await user.type(nameInput, "Obsidian仓库(Readonly)");
+    await user.type(urlInput, "not-a-url");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    expect(create).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("请输入有效的 http:// 或 https:// 地址");
+    expect(urlInput).toHaveAttribute("aria-invalid", "true");
+
+    await user.clear(urlInput);
+    await user.type(urlInput, "http://127.0.0.1:18530/api/mcp");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("请求参数无效：名称只能包含英文字母和数字");
+    expect(nameInput).toHaveAttribute("aria-invalid", "true");
+
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加 MCP 服务" })).not.toBeInTheDocument());
+    expect(create).toHaveBeenLastCalledWith({
+      name: "Obsidian仓库(Readonly)",
+      url: "http://127.0.0.1:18530/api/mcp",
+      enabled: true,
+      headers: {}
+    });
   });
 });

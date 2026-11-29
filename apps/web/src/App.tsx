@@ -41,6 +41,7 @@ import { LoginView } from "./views/LoginView";
 import { WorkspaceSidebar } from "./views/WorkspaceSidebar";
 import { QuickTour } from "./components/QuickTour";
 import { ImagePreview } from "./components/ImagePreview";
+import { ConversationSearch } from "./components/ConversationSearch";
 
 const AgentsView = lazy(() => import("./views/AgentsView").then((module) => ({ default: module.AgentsView })));
 const AgentEditorView = lazy(() =>
@@ -73,7 +74,11 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionTarget | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const openNav = useCallback(() => setNavDrawer(true), []);
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+  }, []);
   const navigateFromDrawer = useCallback((path: string) => {
     const ticket = ++historyTicket.current;
     navigateAfterPaint(path, () => flushSync(() => { setHistoryPause(ticket); setNavDrawer(false); }));
@@ -148,6 +153,36 @@ export function App() {
   }, [settings, displayInitialized, display.sidebarCollapsed]);
 
   useEffect(() => {
+    if (auth !== "ready" || reading) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "k") {
+        event.preventDefault();
+        setNavDrawer(false);
+        setSearchOpen((open) => !open);
+        return;
+      }
+      const hasDialog = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+      if (hasDialog) return;
+      if ((event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && key === "n") ||
+          ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && key === "o")) {
+        event.preventDefault();
+        navigate(routes.chat());
+        return;
+      }
+      if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && route.name === "chat" && route.view === "chat") {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+        event.preventDefault();
+        window.dispatchEvent(new Event("llm-chat:focus-composer"));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [auth, reading, route.name, route.name === "chat" ? route.view : ""]);
+
+  useEffect(() => {
     setNavDrawer(false);
     setInspection(null);
     if (route.name !== "chat" || !route.conversationId) setInspectorOpen(false);
@@ -179,6 +214,7 @@ export function App() {
           hidden={reading}
           route={route}
           compact={sidebarCollapsed}
+          onOpenSearch={openSearch}
           onToggleCompact={() => setSidebarCollapsed((value) => !value)}
         />
       ) : null}
@@ -242,6 +278,7 @@ export function App() {
             route={route}
             onClose={() => setNavDrawer(false)}
             onNavigate={navigateFromDrawer}
+            onOpenSearch={openSearch}
             compact={false}
           />
         </MobileDrawer>
@@ -254,6 +291,12 @@ export function App() {
 
       {mobile && !reading ? <div className="mobile-back-feedback" aria-hidden="true" data-active={backOffset > 0 || undefined}
         data-ready={backOffset >= 64 || undefined} style={{ transform: `translateX(${backOffset - 44}px)` }}><ArrowLeft size={20} /></div> : null}
+      <Presence>{searchOpen ? (
+        <ConversationSearch
+          onClose={() => setSearchOpen(false)}
+          onEnterReading={route.name === "chat" && route.view === "chat" && conversation ? enterReading : undefined}
+        />
+      ) : null}</Presence>
       <GlobalFileUploads />
       <QuickTour />
       <ImagePreview />

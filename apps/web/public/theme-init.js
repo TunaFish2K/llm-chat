@@ -14,7 +14,10 @@
   root.dataset.theme = resolved;
   root.dataset.amoled = String(amoled);
   root.style.colorScheme = resolved;
-  document.querySelector('meta[name="color-scheme"]').content = resolved;
-  document.querySelector('meta[name="theme-color"]').content = amoled
-    ? "#000000" : resolved === "light" ? "#f5f7f5" : "#0d100e";
+  const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+  if (colorSchemeMeta) colorSchemeMeta.content = resolved;
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.content = amoled ? "#000000" : resolved === "light" ? "#f5f7f5" : "#0d100e";
+  }
 })();

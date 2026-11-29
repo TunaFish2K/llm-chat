@@ -232,7 +232,7 @@ function CardTab({ agent, mutate }: { agent: AgentDto; mutate: (fn: (draft: Agen
   };
 
   return (
-    <div>
+    <div className="stack">
       <Field label={t("SettingsView.name")} htmlFor="agent-name">
         <input
           id="agent-name"

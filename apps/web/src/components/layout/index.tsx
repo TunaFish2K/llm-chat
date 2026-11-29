@@ -189,7 +189,7 @@ export function MobileAppBar({
           <PanelRightOpen size={19} />
         </IconButton>
       ) : (
-        <span />
+        <span className="mobile-appbar-spacer" aria-hidden="true" />
       )}
     </header>
   );

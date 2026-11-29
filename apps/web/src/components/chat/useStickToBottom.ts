@@ -191,12 +191,25 @@ export function useStickToBottom(
       if (event.deltaY < 0) detach();
       else if (event.deltaY > 0) awaitingUpwardScroll.current = false;
     };
-    let touchY: number | undefined;
-    const touchStart = (event: TouchEvent) => { touchY = ownsInput(event) ? event.touches[0]?.clientY : undefined; };
+    let touchStartY: number | undefined;
+    let touchDetached = false;
+    const touchStart = (event: TouchEvent) => {
+      touchStartY = ownsInput(event) ? event.touches[0]?.clientY : undefined;
+      touchDetached = false;
+    };
     const touchMove = (event: TouchEvent) => {
       const y = event.touches[0]?.clientY;
-      if (touchY !== undefined && y !== undefined && y > touchY) detach();
-      if (touchY !== undefined) touchY = y;
+      if (touchStartY === undefined || y === undefined) return;
+      if (!touchDetached && y - touchStartY > 6) {
+        touchDetached = true;
+        detach();
+      } else if (y < touchStartY) {
+        touchStartY = y;
+        touchDetached = false;
+      }
+    };
+    const viewportResize = () => {
+      if (following.current) follow();
     };
     const key = (event: KeyboardEvent) => {
       if (!ownsInput(event) || (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]"))) return;
@@ -213,6 +226,7 @@ export function useStickToBottom(
     element.addEventListener("touchmove", touchMove, { passive: true });
     element.addEventListener("keydown", key);
     element.addEventListener("scrollend", scrollEnd);
+    window.visualViewport?.addEventListener("resize", viewportResize);
     return () => {
       observer?.disconnect();
       if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -225,6 +239,7 @@ export function useStickToBottom(
       element.removeEventListener("touchmove", touchMove);
       element.removeEventListener("keydown", key);
       element.removeEventListener("scrollend", scrollEnd);
+      window.visualViewport?.removeEventListener("resize", viewportResize);
     };
   }, [enabled, follow, preservePosition, toBottom]);
 
