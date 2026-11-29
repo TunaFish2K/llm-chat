@@ -285,26 +285,28 @@ describe("server API", () => {
       .rejects.toThrow("app-shell.json");
   });
 
-  it("lets other channels of the same site reach this server and nothing else", async () => {
+  it("lets other channels on any domain or IP reach this server without leaking cross-site cookies", async () => {
     const app = await testApp();
     const identity = await app.inject({ method: "GET", url: "/api/identity", headers: { cookie: "" } });
     expect(identity.statusCode).toBe(200);
     const { id } = identity.json() as { id: string };
     expect(id).toBe(offlineSourceId(app.store));
     expect(identity.headers["x-llm-chat-server-id"]).toBe(id);
-    expect(identity.headers["cross-origin-resource-policy"]).toBe("same-site");
+    expect(identity.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     expect(identity.headers.vary).toContain("origin");
 
-    const host = "chat.example.com:9443";
+    // Multi-level subdomains on the same site work via same-site cookies.
+    const host = "chat.home.example.com:36611";
     const sibling = "https://v4.example.com";
     const preflight = await app.inject({ method: "OPTIONS", url: "/api/conversations", headers: {
       host, origin: sibling, "sec-fetch-site": "same-site", "access-control-request-method": "POST",
-      "access-control-request-headers": "content-type, x-llm-chat-request"
+      "access-control-request-headers": "authorization, content-type, x-llm-chat-request"
     } });
     expect(preflight.statusCode).toBe(204);
     expect(preflight.headers).toMatchObject({
       "access-control-allow-origin": sibling, "access-control-allow-credentials": "true", "access-control-max-age": "7200"
     });
+    expect(String(preflight.headers["access-control-allow-headers"])).toContain("authorization");
     expect(String(preflight.headers["access-control-allow-headers"])).toContain("x-llm-chat-request-id");
     const created = await app.inject({ method: "POST", url: "/api/conversations", payload: { agentId: app.store.getSettings().defaultAgentId },
       headers: { host, origin: sibling, "sec-fetch-site": "same-site" } });
@@ -313,20 +315,51 @@ describe("server API", () => {
     expect(String(created.headers["access-control-expose-headers"])).toContain("x-llm-chat-server-id");
     const shell = await app.inject({ method: "GET", url: "/app-shell.json", headers: { host, origin: sibling, "sec-fetch-site": "same-site" } });
     expect(shell.headers["access-control-allow-origin"]).toBe(sibling);
-    expect(String(shell.headers["content-security-policy"])).toContain("connect-src 'self' example.com:* *.example.com:*");
-    expect(String(shell.headers["content-security-policy"])).toContain("img-src 'self' data: blob: example.com:* *.example.com:*");
+    expect(String(shell.headers["content-security-policy"])).toContain("connect-src 'self' https: http:");
+    expect(String(shell.headers["content-security-policy"])).toContain("img-src 'self' data: blob: https: http:");
 
-    for (const [origin, fetchSite] of [["https://chat.other.example", "same-site"], [sibling, "cross-site"]] as const) {
-      const rejected = await app.inject({ method: "POST", url: "/api/conversations", payload: {},
-        headers: { host, origin, "sec-fetch-site": fetchSite } });
-      expect(rejected.statusCode).toBe(403);
-      expect(rejected.headers["access-control-allow-origin"]).toBeUndefined();
-    }
-    const ip = await app.inject({ method: "GET", url: "/api/identity", headers: { host: "192.0.2.1:3000", origin: "http://192.0.2.1:4000", "sec-fetch-site": "same-site" } });
-    expect(ip.headers["access-control-allow-origin"]).toBe("http://192.0.2.1:4000");
-    expect(String(ip.headers["content-security-policy"])).toContain("connect-src 'self' 192.0.2.1:*;");
-    const otherIp = await app.inject({ method: "GET", url: "/api/identity", headers: { host: "192.0.2.1:3000", origin: "http://192.0.2.2:3000", "sec-fetch-site": "same-site" } });
-    expect(otherIp.headers["access-control-allow-origin"]).toBeUndefined();
+    // Different domains and IPs get CORS headers, but cross-site requests never trust ambient cookies.
+    const otherDomain = "https://chat.other.example";
+    const crossRead = await app.inject({ method: "GET", url: "/api/settings",
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site" } });
+    expect(crossRead.statusCode).toBe(401);
+    expect(crossRead.headers["access-control-allow-origin"]).toBe(otherDomain);
+    const crossWriteWithoutBearer = await app.inject({ method: "POST", url: "/api/conversations", payload: {},
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site" } });
+    expect(crossWriteWithoutBearer.statusCode).toBe(403);
+    expect(crossWriteWithoutBearer.json()).toMatchObject({ error: { code: "cross_site_request_rejected" } });
+
+    // Cross-site password login issues a bearer token (no cookie) that authenticates reads, writes, password changes, and logout.
+    const crossLogin = await app.inject({ method: "POST", url: "/api/auth/login", payload: { password: app.password },
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", cookie: "" } });
+    expect(crossLogin.statusCode).toBe(200);
+    expect(crossLogin.headers["set-cookie"]).toBeUndefined();
+    const { token } = crossLogin.json() as { ok: true; token: string };
+    expect(token).toBeTruthy();
+
+    const bearerRead = await app.inject({ method: "GET", url: "/api/settings",
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", authorization: `Bearer ${token}`, cookie: "" } });
+    expect(bearerRead.statusCode).toBe(200);
+    const bearerWrite = await app.inject({ method: "POST", url: "/api/conversations", payload: { agentId: app.store.getSettings().defaultAgentId },
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", authorization: `Bearer ${token}`, cookie: "" } });
+    expect(bearerWrite.statusCode).toBe(201);
+
+    const changed = await app.inject({ method: "PUT", url: "/api/auth/password", payload: { password: "new-password-1234" },
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", authorization: `Bearer ${token}`, cookie: "" } });
+    expect(changed.statusCode).toBe(200);
+    const nextToken = (changed.json() as { token: string }).token;
+    expect(nextToken).toBeTruthy();
+    expect(nextToken).not.toBe(token);
+
+    const loggedOut = await app.inject({ method: "POST", url: "/api/auth/logout", payload: {},
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", authorization: `Bearer ${nextToken}`, cookie: "" } });
+    expect(loggedOut.statusCode).toBe(204);
+    const afterLogout = await app.inject({ method: "GET", url: "/api/settings",
+      headers: { host, origin: otherDomain, "sec-fetch-site": "cross-site", authorization: `Bearer ${nextToken}`, cookie: "" } });
+    expect(afterLogout.statusCode).toBe(401);
+
+    const otherIp = await app.inject({ method: "GET", url: "/api/identity", headers: { host: "192.0.2.1:3000", origin: "http://192.0.2.2:3000", "sec-fetch-site": "cross-site" } });
+    expect(otherIp.headers["access-control-allow-origin"]).toBe("http://192.0.2.2:3000");
   });
 
   it("ignores forwarded protocol and IP headers for cookies and login rate limits", async () => {
@@ -905,18 +938,22 @@ describe("server API", () => {
     const missingSource = await app.inject({ method: "POST", url: "/api/auth/login", payload: { password: initialPassword } });
     expect(missingSource.statusCode).toBe(403);
     expect(missingSource.json()).toMatchObject({ error: { code: "request_header_required" } });
-    for (const fetchSite of ["cross-site", "same-site"]) {
-      const crossSite = await app.inject({
-        method: "POST", url: "/api/auth/login", payload: { password: initialPassword },
-        headers: {
-          "x-llm-chat-request": "1",
-          "sec-fetch-site": fetchSite,
-          origin: "https://attacker.example"
-        }
-      });
-      expect(crossSite.statusCode).toBe(403);
-      expect(crossSite.json()).toMatchObject({ error: { code: "cross_site_request_rejected" } });
-    }
+    const crossSite = await app.inject({
+      method: "POST", url: "/api/conversations", payload: {},
+      headers: {
+        "x-llm-chat-request": "1",
+        "sec-fetch-site": "cross-site",
+        origin: "https://attacker.example"
+      }
+    });
+    expect(crossSite.statusCode).toBe(403);
+    expect(crossSite.json()).toMatchObject({ error: { code: "cross_site_request_rejected" } });
+    const missingOrigin = await app.inject({
+      method: "POST", url: "/api/auth/login", payload: { password: initialPassword },
+      headers: { "x-llm-chat-request": "1", "sec-fetch-site": "cross-site" }
+    });
+    expect(missingOrigin.statusCode).toBe(403);
+    expect(missingOrigin.json()).toMatchObject({ error: { code: "cross_site_request_rejected" } });
     const wrong = await app.inject({
       method: "POST", url: "/api/auth/login", payload: { password: "00000000" },
       headers: { "x-llm-chat-request": "1", "sec-fetch-site": "same-origin", origin: "http://localhost:3000" }

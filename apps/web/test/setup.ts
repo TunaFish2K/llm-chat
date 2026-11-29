@@ -10,7 +10,7 @@ import { offlineStore } from "../src/lib/offline-history";
 import { clearStartupCache } from "../src/lib/startup-cache";
 import { saveRequestRetries } from "../src/lib/request-preferences";
 import { resetComposerWrites } from "../src/lib/composer-drafts";
-import { SERVER_CHANNELS_KEY } from "../src/lib/server-channel";
+import { SERVER_CHANNEL_TOKENS_KEY, SERVER_CHANNELS_KEY } from "../src/lib/server-channel";
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -112,6 +112,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   // Clearing storage without an event would keep the channel store's previous state.
   window.dispatchEvent(new StorageEvent("storage", { key: SERVER_CHANNELS_KEY }));
+  window.dispatchEvent(new StorageEvent("storage", { key: SERVER_CHANNEL_TOKENS_KEY }));
   vi.restoreAllMocks();
   FakeEventSource.instances.length = 0;
 });

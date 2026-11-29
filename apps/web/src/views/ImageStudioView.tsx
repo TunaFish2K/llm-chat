@@ -24,7 +24,7 @@ import { t, useLocale } from "../lib/i18n";
 import { refreshImageSessions } from "../lib/image-studio-state";
 import { PopoverLayer, Presence } from "../lib/motion";
 import { navigate, replaceRoute, routes } from "../lib/router";
-import { assetUrl } from "../lib/server-channel";
+import { ChannelImg } from "../components/ChannelImg";
 import { useStore } from "../lib/store";
 import { ConfirmModal, ErrorState, LoadingState } from "../lib/ui";
 
@@ -404,7 +404,7 @@ export function ImageStudioView({ sessionId, mobile }: { sessionId: string | nul
 
           {references.length ? <div className="composer-attachments" aria-label={t("ImageStudio.references")}>
             {references.map((asset) => <div className="attachment-chip" key={asset.id}>
-              <img src={assetUrl(asset.url)} alt={asset.fileName} />
+              <ChannelImg src={asset.url} alt={asset.fileName} />
               <span>{asset.fileName}</span>
               <button type="button" aria-label={t("ImageStudio.remove_reference", { value1: asset.fileName })}
                 onClick={() => updateDraft({ referenceAssetIds: draft.referenceAssetIds.filter((id) => id !== asset.id) })}><X size={13} /></button>
@@ -626,7 +626,7 @@ function EditImagePromptDialog({ job, assets, model, busy, onUpload, onClose, on
     </Field>
     {references.length ? <div className="composer-attachments" aria-label={t("ImageStudio.references")}>
       {references.map((asset) => <div className="attachment-chip" key={asset.id}>
-        <img src={assetUrl(asset.url)} alt={asset.fileName} />
+        <ChannelImg src={asset.url} alt={asset.fileName} />
         <span>{asset.fileName}</span>
         <button type="button" disabled={busy} aria-label={t("ImageStudio.remove_reference", { value1: asset.fileName })}
           onClick={() => setReferenceIds((value) => value.filter((id) => id !== asset.id))}><X size={13} /></button>

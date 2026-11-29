@@ -12,8 +12,7 @@ import { ConversationService } from "./conversations";
 import { activeGenerationNotifications, publishGenerationState } from "./generation-notifications";
 import { assertImageConfiguration } from "./image-configuration";
 import { recoverInterruptedWork } from "./runtime/startup-recovery";
-import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders } from "node:http";
-import { isIP } from "node:net";
+import type { OutgoingHttpHeaders } from "node:http";
 import { dirname, parse as parsePath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import fastifyCompress from "@fastify/compress";
@@ -163,17 +162,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     payload.on("error", onError);
     payload.resume();
   });
-  // Server channels are other network entrances of this same server. The page
-  // may call any of them, so fetch targets follow the requested host's site.
+  // Server channels can live on any host, domain, IP, or port pointing to this
+  // server, so allow HTTP(S) connections and images while keeping script-src strict.
   await app.register(fastifyHelmet, {
-    crossOriginResourcePolicy: { policy: "same-site" },
+    crossOriginResourcePolicy: { policy: "cross-origin" },
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "blob:", (request) => channelSources((request as IncomingMessage).headers)],
-        connectSrc: ["'self'", (request) => channelSources((request as IncomingMessage).headers)],
+        imgSrc: ["'self'", "data:", "blob:", "https:", "http:"],
+        connectSrc: ["'self'", "https:", "http:"],
         workerSrc: ["'self'", "blob:"],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
@@ -320,7 +319,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   const serverId = offlineSourceId(store);
   app.addHook("onRequest", async (request, reply) => {
-    const origin = sameSiteOrigin(request);
+    const origin = allowedCorsOrigin(request);
     // Always vary: an <img> load without Origin must not be cached for a later CORS fetch.
     reply.header("vary", "origin");
     if (origin) {
@@ -342,15 +341,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!request.url.startsWith("/api/")) return;
     if (!isReadMethod(request.method)) requireMutationSource(request);
     if (isPublicApiRoute(request)) return;
+    const bearer = bearerToken(request);
     const token = sessionToken(request, authentication);
     const identity = auth.authenticate(token);
-    const upgradingLegacyCookie = authentication.oidc && configuredOrigin(authentication, request.headers.host)
+    const cookieAllowed = !bearer && request.headers["sec-fetch-site"] !== "cross-site";
+    const upgradingLegacyCookie = cookieAllowed && authentication.oidc && configuredOrigin(authentication, request.headers.host)
       && !request.cookies[sessionCookieName(request, authentication)] && Boolean(request.cookies.llm_chat_session);
     if (!identity || (upgradingLegacyCookie && identity.method !== "password")) {
       return reply.code(401).send({ error: { code: "authentication_required", i18n: { key: "error.authentication_required" }, message: "请输入访问密码" } });
     }
-    if (identity.refreshCookie || upgradingLegacyCookie) setSessionCookie(request, reply, token!, authentication);
-    if (upgradingLegacyCookie) reply.clearCookie("llm_chat_session", { path: "/", httpOnly: true, secure: true, sameSite: "strict" });
+    if (cookieAllowed) {
+      if (identity.refreshCookie || upgradingLegacyCookie) setSessionCookie(request, reply, token!, authentication);
+      if (upgradingLegacyCookie) reply.clearCookie("llm_chat_session", { path: "/", httpOnly: true, secure: true, sameSite: "strict" });
+    }
     request.authIdentity = identity;
   });
 
@@ -436,18 +439,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post("/api/auth/login", authRateLimit(8), async (request, reply) => {
     const value = z.object({ password: z.string().min(1).max(128) }).parse(request.body);
     const result = await auth.login(value.password);
+    if (request.headers["sec-fetch-site"] === "cross-site") {
+      return { ok: true, token: result.token };
+    }
     setSessionCookie(request, reply, result.token, authentication);
     return { ok: true };
   });
   app.put("/api/auth/password", async (request, reply) => {
     const value = z.object({ password: passwordSchema }).parse(request.body);
     const result = await auth.changePassword(request.authIdentity!.sessionId, value.password);
+    if (request.headers["sec-fetch-site"] === "cross-site" || bearerToken(request)) {
+      return { ok: true, sessionsRevoked: result.sessionsRevoked, token: result.token };
+    }
     setSessionCookie(request, reply, result.token, authentication);
     return { ok: true, sessionsRevoked: result.sessionsRevoked };
   });
   app.post("/api/auth/logout", async (request, reply) => {
     auth.logout(sessionToken(request, authentication));
-    clearSessionCookies(reply);
+    if (request.headers["sec-fetch-site"] !== "cross-site") clearSessionCookies(reply);
     return reply.code(204).send();
   });
 
@@ -1537,46 +1546,29 @@ function authRateLimit(max: number) {
 const SERVER_ID_HEADER = "x-llm-chat-server-id";
 // The service worker copies these security headers into its cached app shell.
 const CORS_EXPOSED_HEADERS = `${SERVER_ID_HEADER}, retry-after, content-security-policy, cross-origin-opener-policy, origin-agent-cluster, referrer-policy, x-content-type-options, x-frame-options`;
-const CORS_REQUEST_HEADERS = "content-type, x-llm-chat-request, x-llm-chat-request-id, x-file-name, x-file-type, last-event-id";
-
-/** Sites approximate the registrable domain by dropping the first label. */
-function siteOf(hostname: string): string | null {
-  if (isIP(hostname.replace(/^\[|\]$/g, ""))) return null;
-  const labels = hostname.split(".");
-  return labels.length >= 3 ? labels.slice(1).join(".") : hostname;
-}
-
-// The service listens behind proxies on plain HTTP, so only the host is
-// trusted here; browsers already compare schemes for `same-site`.
-function hostnameOf(host: string | undefined): string | null {
-  try { return host ? new URL(`http://${host}`).hostname : null; } catch { return null; }
-}
-
-/** Scheme-less sources inherit the page scheme, matching every channel of this site. */
-function channelSources(headers: IncomingHttpHeaders): string {
-  const hostname = hostnameOf(headers.host);
-  if (!hostname || hostname.startsWith("[")) return "";
-  const site = siteOf(hostname);
-  return site ? `${site}:* *.${site}:*` : `${hostname}:*`;
-}
+const CORS_REQUEST_HEADERS = "authorization, content-type, x-llm-chat-request, x-llm-chat-request-id, x-file-name, x-file-type, last-event-id";
 
 /**
- * Returns the caller origin of a browser request from another channel of this
- * server. Browsers compute `same-site` from the public suffix list; the origin
- * must additionally share this host's site so forged headers gain nothing.
+ * Returns the caller origin of a browser request from another server channel.
+ * Same-site channels may authenticate with session cookies; cross-site channels
+ * must authenticate explicitly via a bearer token so ambient cookies are never
+ * exposed to third-party origins.
  */
-function sameSiteOrigin(request: FastifyRequest): string | null {
+function allowedCorsOrigin(request: FastifyRequest): string | null {
   const origin = request.headers.origin;
-  if (request.headers["sec-fetch-site"] !== "same-site" || typeof origin !== "string") return null;
-  const hostname = hostnameOf(request.headers.host);
+  const fetchSite = request.headers["sec-fetch-site"];
+  if ((fetchSite !== "same-site" && fetchSite !== "cross-site") || typeof origin !== "string") return null;
   let caller: URL;
   try { caller = new URL(origin); } catch { return null; }
-  if (!hostname || caller.origin !== origin || !["http:", "https:"].includes(caller.protocol)) return null;
-  const site = siteOf(hostname);
-  const matches = site
-    ? caller.hostname === site || caller.hostname.endsWith(`.${site}`)
-    : caller.hostname === hostname;
-  return matches ? origin : null;
+  if (caller.origin !== origin || !["http:", "https:"].includes(caller.protocol)) return null;
+  return origin;
+}
+
+function bearerToken(request: FastifyRequest): string | undefined {
+  const header = request.headers.authorization;
+  if (typeof header !== "string") return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
 }
 
 /** Headers set by hooks (security, CORS, identity) for a hijacked response. */
@@ -1599,12 +1591,20 @@ function requireMutationSource(request: FastifyRequest): void {
     throw withMessage(new AuthHttpError(403, "request_header_required", "缺少写请求验证标记"), "error.the_write_request_verification_marker_is_missing");
   }
   const fetchSite = request.headers["sec-fetch-site"];
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none" && !sameSiteOrigin(request)) {
-    throw withMessage(new AuthHttpError(403, "cross_site_request_rejected", "已拒绝跨站请求"), "error.cross_site_request_rejected");
+  if (!fetchSite || fetchSite === "same-origin" || fetchSite === "none") return;
+  if (fetchSite === "same-site" && allowedCorsOrigin(request)) return;
+  if (fetchSite === "cross-site" && allowedCorsOrigin(request)) {
+    const pathname = request.url.split("?", 1)[0] ?? "";
+    if (pathname === "/api/auth/login" || Boolean(bearerToken(request))) return;
   }
+  throw withMessage(new AuthHttpError(403, "cross_site_request_rejected", "已拒绝跨站请求"), "error.cross_site_request_rejected");
 }
 
 function sessionToken(request: FastifyRequest, authentication: AuthenticationConfig): string | undefined {
+  const bearer = bearerToken(request);
+  if (bearer) return bearer;
+  // Never accept ambient cookies on cross-site requests.
+  if (request.headers["sec-fetch-site"] === "cross-site") return undefined;
   return request.cookies[sessionCookieName(request, authentication)]
     ?? (authentication.oidc && configuredOrigin(authentication, request.headers.host) ? request.cookies.llm_chat_session : undefined);
 }

@@ -6,7 +6,7 @@ import { canShareFile, downloadAsset } from "../lib/asset-file";
 import { closeImagePreview, imagePreviewStore, type PreviewImage } from "../lib/image-preview";
 import { useBackLayer } from "../lib/mobile-navigation";
 import { m, MotionProvider, Presence, useIsPresent, useReducedMotion } from "../lib/motion";
-import { assetUrl } from "../lib/server-channel";
+import { useChannelAssetUrl } from "./ChannelImg";
 import { useStore } from "../lib/store";
 import { openInOtherApp } from "./chat/atoms";
 
@@ -173,8 +173,9 @@ function Viewer() {
     try { await (action === "download" ? downloadAsset(image) : openInOtherApp(image)); } catch (cause) { toastError(cause); } finally { setBusy(null); }
   };
 
+  const resolvedSource = useChannelAssetUrl(image?.url);
   if (!image) return null;
-  const source = assetUrl(image.url) ?? image.url;
+  const source = resolvedSource ?? image.url;
 
   return <m.div ref={root} className="image-preview" role="dialog" aria-modal="true" aria-label={t("ImagePreview.title")}
     aria-hidden={!present || undefined} inert={!present ? true : undefined}

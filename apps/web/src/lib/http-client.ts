@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import type { FileAssetDto } from "@llm-chat/contracts";
 import { requestRetries } from "./request-preferences";
 import { retryRequest } from "./request-retry";
-import { acceptServerId, apiBase, apiCredentials, apiUrl, ensureChannelReady, SERVER_ID_HEADER } from "./server-channel";
+import { acceptServerId, apiBase, apiCredentials, apiUrl, channelAuthHeaders, channelToken, clearChannelToken, ensureChannelReady, SERVER_ID_HEADER } from "./server-channel";
 
 export class ApiRequestError extends Error {
   constructor(
@@ -47,10 +47,14 @@ function channelMismatch(): ApiRequestError {
  * channel that reports another server identity never reach the caller.
  */
 export function channelFetch(path: string, init: RequestInit): Promise<Response> {
-  const send = () => fetch(apiUrl(path), { ...init, credentials: apiCredentials() }).then((response) => {
-    if (!acceptServerId(response.headers.get(SERVER_ID_HEADER))) throw channelMismatch();
-    return response;
-  });
+  const send = () => {
+    const authHeaders = channelAuthHeaders();
+    const headers = channelToken() ? { ...authHeaders, ...(init.headers as Record<string, string> | undefined) } : init.headers;
+    return fetch(apiUrl(path), { ...init, ...(headers ? { headers } : {}), credentials: apiCredentials() }).then((response) => {
+      if (!acceptServerId(response.headers.get(SERVER_ID_HEADER))) throw channelMismatch();
+      return response;
+    });
+  };
   // The page origin needs no identity check; send in the same tick as before.
   if (!apiBase()) return send();
   return ensureChannelReady().then((matches) => {
@@ -155,7 +159,10 @@ async function performHttpRequest<T>(method: string, path: string, body: string 
     }
     // Only a missing/expired session invalidates global auth state. Other 401s
     // (e.g. a wrong password on the login form) stay local to the caller.
-    if (serverCode === "authentication_required") emitAuthRequired();
+    if (serverCode === "authentication_required") {
+      clearChannelToken();
+      emitAuthRequired();
+    }
     throw new ApiRequestError(401, serverCode, serverMessage, undefined, descriptor);
   }
   if (response.status === 204) {
@@ -223,7 +230,10 @@ async function performFileUpload(file: File, requestId: string, signal: AbortSig
     },
     body: file
   });
-  if (response.status === 401) emitAuthRequired();
+  if (response.status === 401) {
+    clearChannelToken();
+    emitAuthRequired();
+  }
   const data = await response.json() as FileAssetDto | { error?: { code?: string; message?: string } };
   if (!response.ok) {
     const error = (data as { error?: { code?: string; message?: string } }).error;

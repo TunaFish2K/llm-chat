@@ -34,7 +34,7 @@ import { EditForkDialog } from "../components/chat/dialogs";
 import { RoleplayConversationDialog } from "../components/chat/RoleplayConversationDialog";
 import { useStickToBottom } from "../components/chat/useStickToBottom";
 import { Markdown } from "../lib/markdown";
-import { assetUrl } from "../lib/server-channel";
+import { ChannelImg } from "../components/ChannelImg";
 
 const TrajectoryView = lazy(() => import("./TrajectoryView").then((module) => ({ default: module.TrajectoryView })));
 const ConversationTasksView = lazy(() =>
@@ -364,7 +364,7 @@ export function ChatView({
                 <ArrowDown size={17} />
               </button>
             ) : null}
-            {expression ? <img className="roleplay-expression" src={assetUrl(expression.uri)} alt="" aria-hidden="true" /> : null}
+            {expression ? <ChannelImg className="roleplay-expression" src={expression.uri} alt="" aria-hidden="true" /> : null}
       </div>
       <Composer
         reading={reading}

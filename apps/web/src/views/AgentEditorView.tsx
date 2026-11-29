@@ -28,7 +28,7 @@ import { useStore } from "../lib/store";
 import { ConfirmModal, EmptyState, ErrorState, Field, LoadingState, Switch } from "../lib/ui";
 import { ExpandableTextarea } from "../components/ExpandableTextarea";
 import { RoleplayTab } from "../components/agent/RoleplayTab";
-import { assetUrl } from "../lib/server-channel";
+import { ChannelImg } from "../components/ChannelImg";
 
 const CONTEXT_POLICIES: ContextPolicy[] = ["auto", "trim", "summarize", "full"];
 function getTABS() { return [
@@ -463,10 +463,10 @@ function AvatarTab({ agent, onChanged }: { agent: AgentDto; onChanged: (agent: A
       <h3>{t("AgentEditorView.avatar")}</h3>
       <div className="row">
         {agent.hasAvatar ? (
-          <img
+          <ChannelImg
             className="avatar-img"
             style={{ width: 96, height: 96 }}
-            src={assetUrl(`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`)}
+            src={`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`}
             alt={t("AgentEditorView.avatar_for", { value1: (agent.name) })}
           />
         ) : (

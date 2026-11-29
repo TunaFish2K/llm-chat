@@ -11,6 +11,7 @@ import { ConfirmModal, EmptyState, Modal } from "../lib/ui";
 import { IconButton } from "../components/ui";
 import { Search, Trash2 } from "lucide-react";
 import { assetUrl } from "../lib/server-channel";
+import { ChannelImg } from "../components/ChannelImg";
 
 export function defaultAgentInput(name: string): AgentInput {
   return {
@@ -165,7 +166,7 @@ export function AgentsView() {
                 >
                   <div className="agent-list-content">
                     {agent.hasAvatar ? (
-                      <img className="avatar-img" src={assetUrl(`/api/agents/${agent.id}/avatar`)} alt="" />
+                      <ChannelImg className="avatar-img" src={`/api/agents/${agent.id}/avatar`} alt="" />
                     ) : (
                       <span className="avatar-placeholder" aria-hidden="true">
                         {agent.name.slice(0, 1)}

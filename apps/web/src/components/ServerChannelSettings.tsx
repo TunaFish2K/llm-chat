@@ -10,7 +10,6 @@ import { ConfirmModal } from "../lib/ui";
 const INPUT_ERRORS: Record<ChannelInputError, () => string> = {
   invalid: () => t("ServerChannelSettings.error_invalid"),
   scheme: () => t("ServerChannelSettings.error_scheme", { value1: location.protocol.replace(":", "") }),
-  site: () => t("ServerChannelSettings.error_site"),
   current: () => t("ServerChannelSettings.error_current"),
   duplicate: () => t("ServerChannelSettings.error_duplicate")
 };

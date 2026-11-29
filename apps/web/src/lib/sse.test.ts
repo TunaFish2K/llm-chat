@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { subscribeAppEvents, subscribeGeneration } from "./sse";
 import { FakeEventSource } from "../../test/setup";
-import { SERVER_CHANNELS_KEY } from "./server-channel";
+import { SERVER_CHANNELS_KEY, setChannelToken } from "./server-channel";
 
 // jsdom pages load from http://localhost:3000; another port is a same-site channel.
 const CHANNEL = "http://localhost:4000";
@@ -161,5 +161,50 @@ describe("server channels", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(FakeEventSource.instances).toHaveLength(2);
     generation.close();
+  });
+
+  it("streams SSE over fetch with bearer authorization when a channel token is stored", async () => {
+    vi.useFakeTimers();
+    useChannel();
+    setChannelToken("bearer-tok", CHANNEL);
+    const encoder = new TextEncoder();
+    const stream = (chunks: string[]) => new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      }
+    });
+    const requests: Array<[string, RequestInit | undefined]> = [];
+    let attempt = 0;
+    const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+      requests.push([url, init]);
+      if (url.endsWith("/api/identity")) return Response.json({ id: "server" });
+      attempt += 1;
+      if (attempt === 1) {
+        return new Response(stream([
+          ": heartbeat\n\n",
+          "id: 42\nevent: task\ndata: {\"id\":42,\"type\":\"task\"}\n\n"
+        ]), { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      return new Response("down", { status: 503 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    const onEvent = vi.fn();
+    const onState = vi.fn();
+    const sub = subscribeAppEvents(onEvent, onState);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeEventSource.instances).toHaveLength(0);
+    expect(onState).toHaveBeenCalledWith(true);
+    expect(onEvent).toHaveBeenCalledWith({ id: 42, type: "task" });
+    expect(onState).toHaveBeenLastCalledWith(false);
+    expect(requests[1]?.[1]?.headers).toMatchObject({ accept: "text/event-stream", authorization: "Bearer bearer-tok" });
+
+    // Reconnects with Last-Event-ID after stream closure.
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(requests[2]?.[1]?.headers).toMatchObject({ authorization: "Bearer bearer-tok", "last-event-id": "42" });
+    sub.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(requests).toHaveLength(3);
   });
 });

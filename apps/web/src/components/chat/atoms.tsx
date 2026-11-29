@@ -11,6 +11,7 @@ import { openImagePreview } from "../../lib/image-preview";
 import { canShareFile, downloadAsset, shareAsset, type AssetSource } from "../../lib/asset-file";
 import { formatBytes } from "../../lib/format";
 import { assetUrl, thumbnailUrl } from "../../lib/server-channel";
+import { ChannelImg } from "../ChannelImg";
 
 export function AgentAvatar({
   agent,
@@ -26,7 +27,7 @@ export function AgentAvatar({
   if (agent?.hasAvatar) {
     return (
       <span className={className}>
-        <img src={assetUrl(`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`)} alt="" />
+        <ChannelImg src={`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`} alt="" />
       </span>
     );
   }
@@ -43,7 +44,7 @@ export function OfflineAwareImage({ src, alt, ...props }: React.ComponentProps<"
   useEffect(() => setFailed(false), [src]);
   const offline = useStore(offlineStore, (state) => state.offline);
   if (failed && offline) return <span className="image-unavailable">{t("atoms.not_downloaded_connect_to_view_it", { value1: (alt || t("ModelPicker.images")) })}</span>;
-  return <img {...props} src={assetUrl(src)} alt={alt} onLoad={() => setFailed(false)} onError={() => setFailed(true)} />;
+  return <ChannelImg {...props} src={src} alt={alt} onLoad={() => setFailed(false)} onError={() => setFailed(true)} />;
 }
 
 /** Opens an asset through the share sheet; a tap that expired while fetching asks for one more. */

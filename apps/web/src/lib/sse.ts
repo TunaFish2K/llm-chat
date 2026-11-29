@@ -1,7 +1,14 @@
 import type { AppEvent, GenerationEvent } from "@llm-chat/contracts";
-import { apiBase, apiUrl, ensureChannelReady } from "./server-channel";
+import { apiBase, apiUrl, channelToken, ensureChannelReady } from "./server-channel";
 
 export interface Subscription {
+  close(): void;
+}
+
+interface StreamSource {
+  onopen: ((event: Event) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  addEventListener(type: string, listener: (event: Event) => void): void;
   close(): void;
 }
 
@@ -15,7 +22,91 @@ function whenChannelReady(open: () => void, retry: () => void): void {
   ensureChannelReady().then((matches) => { if (matches) open(); }, retry);
 }
 
-function eventSource(path: string): EventSource {
+/**
+ * Native EventSource cannot attach Authorization headers, so cross-site
+ * channels with a bearer token read the SSE stream through fetch().
+ */
+function fetchEventSource(url: string, token: string, autoReconnect: boolean): StreamSource {
+  let closed = false;
+  let abort: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastEventId = "";
+  const listeners = new Map<string, Array<(event: Event) => void>>();
+  const source: StreamSource = {
+    onopen: null,
+    onerror: null,
+    addEventListener(type, listener) {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    close() {
+      closed = true;
+      clearTimeout(retryTimer);
+      abort?.abort();
+    }
+  };
+  const dispatch = (eventType: string, dataLines: string[], id: string) => {
+    if (id) lastEventId = id;
+    if (!dataLines.length || closed) return;
+    const message = new MessageEvent(eventType || "message", { data: dataLines.join("\n") });
+    for (const listener of listeners.get(eventType || "message") ?? []) listener(message);
+  };
+  const connect = async () => {
+    if (closed) return;
+    const controller = new AbortController();
+    abort = controller;
+    try {
+      const response = await fetch(url, {
+        headers: {
+          accept: "text/event-stream",
+          authorization: `Bearer ${token}`,
+          ...(lastEventId ? { "last-event-id": lastEventId } : {})
+        },
+        credentials: "include",
+        signal: controller.signal
+      });
+      if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`);
+      if (closed) return;
+      source.onopen?.(new Event("open"));
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let eventType = "";
+      let dataLines: string[] = [];
+      let eventId = "";
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line) { dispatch(eventType, dataLines, eventId); eventType = ""; dataLines = []; eventId = ""; continue; }
+          if (line.startsWith(":")) continue;
+          const colon = line.indexOf(":");
+          const field = colon === -1 ? line : line.slice(0, colon);
+          const raw = colon === -1 ? "" : line.slice(colon + 1);
+          const val = raw.startsWith(" ") ? raw.slice(1) : raw;
+          if (field === "event") eventType = val;
+          else if (field === "data") dataLines.push(val);
+          else if (field === "id") eventId = val;
+        }
+      }
+      if (!closed) throw new Error("SSE stream closed");
+    } catch {
+      if (closed) return;
+      source.onerror?.(new Event("error"));
+      if (autoReconnect && !closed) retryTimer = setTimeout(() => { void connect(); }, 3_000);
+    }
+  };
+  queueMicrotask(() => { void connect(); });
+  return source;
+}
+
+function eventSource(path: string, autoReconnect: boolean): StreamSource {
+  const token = channelToken();
+  if (token) return fetchEventSource(apiUrl(path), token, autoReconnect);
   return apiBase() ? new EventSource(apiUrl(path), { withCredentials: true }) : new EventSource(path);
 }
 
@@ -30,7 +121,7 @@ export function subscribeGeneration(
   onDisconnect?: () => void
 ): Subscription {
   let closed = false;
-  let source: EventSource | null = null;
+  let source: StreamSource | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let attempts = 0;
 
@@ -45,7 +136,7 @@ export function subscribeGeneration(
   };
   const open = () => {
     if (closed) return;
-    const current = eventSource(`/api/generations/${generationId}/events`);
+    const current = eventSource(`/api/generations/${generationId}/events`, false);
     source = current;
     let terminal = false;
     const types = ["snapshot", "block-delta", "block-append", "usage", "context", "tool-call", "vision-analysis", "status", "error"] as const;
@@ -96,12 +187,12 @@ export function subscribeAppEvents(
   onStateChange?: (connected: boolean) => void
 ): Subscription {
   let closed = false;
-  let source: EventSource | null = null;
+  let source: StreamSource | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const types = ["submission-accepted", "container-resource", "resync", "task", "task-output", "plugin", "skill", "resource-changed", "image-generation", "image-session-generation", "message-queue", "generation-state", "generation-snapshot"] as const;
   const open = () => {
     if (closed) return;
-    const current = eventSource("/api/events");
+    const current = eventSource("/api/events", true);
     source = current;
     for (const type of types) {
       current.addEventListener(type, (raw) => {

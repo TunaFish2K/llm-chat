@@ -1,6 +1,7 @@
 import type { AuthenticationMethodsDto, AuthenticationSessionDto } from "@llm-chat/contracts";
 import type { ContainerResourceCatalog, ContainerResourceJob, ContainerResourceNode } from "@llm-chat/contracts";
 import { ApiRequestError, httpRequest, uploadFileHttp, type HttpResult } from "./http-client";
+import { clearChannelToken, setChannelToken } from "./server-channel";
 import { conversationDeleted, DeletedConversationError, localDeletions, markConversationsDeleted, trackConversationRequest } from "./conversation-lifecycle";
 import { markOffline, offlineRequest, offlineStore } from "./offline-history";
 import type {
@@ -215,10 +216,20 @@ export const endpoints = {
   enqueueMessage: (id: string, text: string, assetIds: string[], mode: "queue" | "steer" = "queue", clientSubmissionId?: string, signal?: AbortSignal) => api.post<import("@llm-chat/contracts").QueuedMessageDto>(`/api/conversations/${id}/queued-messages`, { text, assetIds, mode, clientSubmissionId }, { conversationId: id, allowOffline: true, ...(signal ? { signal } : {}) }),
   searchConversations: (query: string, signal?: AbortSignal) => api.get<Array<{ conversationId: string; title: string; snippet: string; updatedAt: number }>>(`/api/conversations/search?query=${encodeURIComponent(query)}`, signal ? { signal } : {}),
   deleteQueuedMessage: (id: string, itemId?: string) => api.delete<void>(`/api/conversations/${id}/queued-messages${itemId ? `/${itemId}` : ""}`, { conversationId: id }),
-  login: (password: string) => api.post<{ ok: true }>("/api/auth/login", { password }),
-  logout: () => api.post<undefined>("/api/auth/logout", {}),
-  changePassword: (password: string) =>
-    api.put<{ ok: true; sessionsRevoked: number }>("/api/auth/password", { password }),
+  login: async (password: string) => {
+    const result = await api.post<{ ok: true; token?: string }>("/api/auth/login", { password });
+    if (result.token) setChannelToken(result.token);
+    return result;
+  },
+  logout: async () => {
+    try { return await api.post<undefined>("/api/auth/logout", {}); }
+    finally { clearChannelToken(); }
+  },
+  changePassword: async (password: string) => {
+    const result = await api.put<{ ok: true; sessionsRevoked: number; token?: string }>("/api/auth/password", { password });
+    if (result.token) setChannelToken(result.token);
+    return result;
+  },
 
   bootstrap: (conversationId?: string, networkOnly = false) =>
     api.get<BootstrapDto>(`/api/bootstrap${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`, { networkOnly }),

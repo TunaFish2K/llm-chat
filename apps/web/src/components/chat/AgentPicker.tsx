@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Popover } from "radix-ui";
 import { Bot, Check, Search, X } from "lucide-react";
 import type { AgentSummaryDto } from "@llm-chat/contracts";
-import { assetUrl } from "../../lib/server-channel";
+import { ChannelImg, useChannelAssetUrl } from "../ChannelImg";
 
 function AgentAvatar({ agent }: { agent: AgentSummaryDto | undefined }) {
   useLocale();
@@ -13,7 +13,7 @@ function AgentAvatar({ agent }: { agent: AgentSummaryDto | undefined }) {
   useEffect(() => setFailed(false), [agent?.id, agent?.updatedAt]);
   return <span className="agent-picker-avatar" aria-hidden="true">
     {agent?.hasAvatar && !failed
-      ? <img src={assetUrl(`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`)} alt="" onError={() => setFailed(true)} />
+      ? <ChannelImg src={`/api/agents/${agent.id}/avatar?t=${agent.updatedAt}`} alt="" onError={() => setFailed(true)} />
       : <Bot size={18} />}
   </span>;
 }
@@ -29,6 +29,7 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
   const clipId = useId();
   const search = useRef<HTMLInputElement>(null);
   const selected = agents.find((agent) => agent.id === value);
+  const triggerAvatarUrl = useChannelAssetUrl(selected?.hasAvatar ? `/api/agents/${selected.id}/avatar?t=${selected.updatedAt}` : undefined);
   useEffect(() => { setAvatarFailed(false); }, [selected?.id, selected?.updatedAt]);
   const matches = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
@@ -43,7 +44,7 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
         <clipPath id={clipId}><rect x="1" y="1" width="24" height="24" rx="7" /></clipPath>
       </defs>
       <image
-        href={assetUrl(`/api/agents/${selected.id}/avatar?t=${selected.updatedAt}`)}
+        href={triggerAvatarUrl}
         x="1" y="1" width="24" height="24"
         preserveAspectRatio="xMidYMid slice"
         clipPath={`url(#${clipId})`}

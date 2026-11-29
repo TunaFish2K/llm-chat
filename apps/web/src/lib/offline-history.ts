@@ -4,7 +4,7 @@ import { historyImageUrls } from "./offline-assets";
 import { prepareOfflineIndex } from "./offline-index";
 import { clearStartupCache } from "./startup-cache";
 import { channelFetch } from "./http-client";
-import { apiCredentials, assetUrl } from "./server-channel";
+import { apiCredentials, assetUrl, channelAuthHeaders, channelToken } from "./server-channel";
 export { historyImageUrls } from "./offline-assets";
 import { conversationDeleted, deletedConversationIds, deletionRevision, markConversationsDeleted, setConversationSource } from "./conversation-lifecycle";
 import { draftImageUrls } from "./composer-draft-storage";
@@ -179,7 +179,7 @@ export function syncOfflineHistory(): Promise<void> {
           if (await cache.match(url)) continue;
           try {
             // Images are cached under their server path, whichever channel delivered them.
-            const response = await fetch(assetUrl(url), { credentials: apiCredentials(), signal });
+            const response = await fetch(assetUrl(url), { credentials: apiCredentials(), ...(channelToken() ? { headers: channelAuthHeaders() } : {}), signal });
             if (response.status === 401) window.dispatchEvent(new Event("llm-chat:offline-auth-required"));
             if (!response.ok || !response.headers.get("content-type")?.startsWith("image/")) throw localizedError("offline_history.image_not_downloaded");
             signal.throwIfAborted();

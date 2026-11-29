@@ -1,4 +1,4 @@
-import { apiCredentials, assetUrl } from "./server-channel";
+import { apiCredentials, assetUrl, channelAuthHeaders, channelToken } from "./server-channel";
 
 export interface AssetSource {
   url: string;
@@ -17,7 +17,7 @@ export async function fetchAssetFile(asset: AssetSource): Promise<File> {
   const url = assetUrl(asset.url) ?? asset.url;
   if (lastFile?.url === url) return lastFile.file;
   // Older servers cached <img> loads without `Vary: Origin`; reusing that copy fails CORS for another channel.
-  const response = await fetch(url, { credentials: apiCredentials(), cache: "reload" });
+  const response = await fetch(url, { credentials: apiCredentials(), ...(channelToken() ? { headers: channelAuthHeaders() } : {}), cache: "reload" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const blob = await response.blob();
   // Attachments are served as octet-stream so browsers never render them; the stored type names what they are.

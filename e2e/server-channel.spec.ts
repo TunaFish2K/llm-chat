@@ -130,9 +130,9 @@ test("拒绝报告其他服务器标识的通道且不发送业务请求", async
     await page.goto(`${home.origin}/settings/general`, { waitUntil: "domcontentloaded" });
     await expect(page.getByLabel("服务器通道", { exact: true })).toContainText("后端标识符：");
     const card = await addChannel(page, stranger.origin);
-    await card.getByLabel("通道地址").fill("http://localhost:1");
+    await card.getByLabel("通道地址").fill("https://localhost:1");
     await card.getByRole("button", { name: "添加", exact: true }).click();
-    await expect(card.getByRole("alert")).toContainText("同一站点");
+    await expect(card.getByRole("alert")).toContainText("协议");
     stranger.requests.length = 0;
     await Promise.all([page.waitForEvent("domcontentloaded"), card.getByRole("radio", { name: stranger.origin }).check()]);
     const channels = page.getByLabel("服务器通道", { exact: true });

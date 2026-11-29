@@ -1582,7 +1582,6 @@
   "ServerChannelSettings.add": "添加",
   "ServerChannelSettings.error_invalid": "请输入有效的地址，例如 https://example.com:8443",
   "ServerChannelSettings.error_scheme": "通道必须使用与当前页面相同的 {{value1}} 协议",
-  "ServerChannelSettings.error_site": "通道必须与当前地址属于同一站点（同一父域名或同一 IP）",
   "ServerChannelSettings.error_current": "这是当前地址，无需添加",
   "ServerChannelSettings.error_duplicate": "此通道已添加",
   "ServerChannelSettings.not_saved": "通道设置未保存，刷新后可能丢失。",

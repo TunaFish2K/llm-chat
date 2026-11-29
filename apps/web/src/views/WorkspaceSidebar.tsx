@@ -30,7 +30,7 @@ import { Popover } from "radix-ui";
 import { ConversationSearch } from "../components/ConversationSearch";
 import { ConversationList } from "../components/ConversationList";
 import { imageStudioStore, refreshImageSessions } from "../lib/image-studio-state";
-import { assetUrl } from "../lib/server-channel";
+import { ChannelImg } from "../components/ChannelImg";
 
 interface WorkspaceSidebarProps {
   hidden?: boolean;
@@ -282,7 +282,7 @@ function ImageWorkspaceSidebar({ route, compact, onClose, onNavigate, onToggleCo
       <div className="image-session-list" role="list" aria-label={t("ImageStudio.recent_sessions")}>
         {sessions.map((session) => <div className="conversation-row" data-active={session.id === activeId || undefined} key={session.id} role="listitem">
           <a href={routes.images(session.id)} onClick={linkClick(routes.images(session.id), open)}>
-            {session.coverAsset ? <img className="image-session-cover" src={assetUrl(session.coverAsset.url)} alt="" /> : <span className="image-session-cover empty"><Images size={15} /></span>}
+            {session.coverAsset ? <ChannelImg className="image-session-cover" src={session.coverAsset.url} alt="" /> : <span className="image-session-cover empty"><Images size={15} /></span>}
             <span>{session.title || t("ImageStudio.untitled")}</span><small>{formatTime(session.updatedAt)}</small>
           </a>
           <div className="conversation-actions"><ConversationPopover>{(menuOpen, close) => <><Popover.Trigger asChild><button className="icon-button" aria-label={t("ImageStudio.session_actions", { value1: session.title })}><MoreHorizontal size={16} /></button></Popover.Trigger>

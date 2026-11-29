@@ -140,14 +140,13 @@ pnpm start --config /etc/llm-chat/config.json
 `https://chat.example.com:9443`。在「设置 → 通用 → 服务器通道」中添加其他地址并切换后，页面仍从
 安装地址启动，API、事件流和图片改走所选通道。通道列表只保存在当前设备，不需要连上服务器即可编辑。
 
-- 通道必须与页面同协议、同站点（同一父域名，或同一 IP 的其他端口）。服务只对 `Sec-Fetch-Site: same-site`
-  且 Origin 属于本站点的请求回显 CORS 头并放行写请求；跨站请求仍被拒绝。
-- 会话 Cookie 仍按主机隔离，每个通道需单独登录一次。登录页列出已保存的通道，可直接切回。
+- 通道须与页面同协议，不再限制同一父域名或同一 IP。同站通道继续使用会话 Cookie；跨站通道不会接受浏览器自动携带的 Cookie，密码登录后改用当前设备保存的 Bearer 会话令牌，未携带有效令牌的跨站写请求仍被拒绝。
+- 会话仍按通道隔离，每个通道需单独登录一次。登录页列出已保存的通道，可直接切回。
 - `GET /api/identity` 无需登录，返回持久的服务器标识；所有 `/api/*` 响应带 `x-llm-chat-server-id`。
   浏览器首次连接时绑定该标识，此后报告其他标识的通道不会收到任何业务请求，离线历史和启动缓存
   因此始终来自同一数据源。确需更换服务器时，在设置中「重置服务器绑定」，会同时清除离线数据。
-- CSP 的 `connect-src`、`img-src` 按请求 Host 放行同站点来源，`Cross-Origin-Resource-Policy` 为
-  `same-site`。反向代理不得覆盖这些响应头和 CORS 头，并应原样转发 `OPTIONS` 预检。
+- CSP 的 `connect-src`、`img-src` 放行 `https:` 和 `http:` 来源，`Cross-Origin-Resource-Policy` 为
+  `cross-origin`。反向代理不得覆盖这些响应头和 CORS 头，并应原样转发 `OPTIONS` 预检。
 
 管理器应使用以下端点：
 

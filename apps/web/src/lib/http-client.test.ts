@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { httpRequest, requestBudget, uploadFileHttp } from "./http-client";
 import { saveRequestRetries } from "./request-preferences";
-import { SERVER_CHANNELS_KEY } from "./server-channel";
+import { channelToken, SERVER_CHANNELS_KEY, setChannelToken } from "./server-channel";
 
 afterEach(() => vi.useRealTimers());
 
@@ -35,6 +35,23 @@ it("sends requests and uploads through the active channel with its own credentia
   expect(fetcher.mock.calls.map(([url, init]) => [url, init?.credentials])).toEqual([
     [`${CHANNEL}/api/identity`, "include"], [`${CHANNEL}/api/settings`, "include"], [`${CHANNEL}/api/files`, "include"]
   ]);
+});
+
+it("attaches the active channel bearer token and clears it on authentication_required", async () => {
+  useChannel("server");
+  setChannelToken("cross-site-tok", CHANNEL);
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.endsWith("/api/identity")) return Response.json({ id: "server" });
+    if (url.endsWith("/api/settings")) return identified("server", { ok: true });
+    return new Response(JSON.stringify({ error: { code: "authentication_required", message: "auth" } }), {
+      status: 401, headers: { "x-llm-chat-server-id": "server" }
+    });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  await expect(httpRequest("GET", "/api/settings", undefined, new AbortController().signal)).resolves.toMatchObject({ data: { ok: true } });
+  expect((fetcher.mock.calls[1]![1] as RequestInit).headers).toMatchObject({ authorization: "Bearer cross-site-tok" });
+  await expect(httpRequest("GET", "/api/bootstrap", undefined, new AbortController().signal)).rejects.toMatchObject({ status: 401, code: "authentication_required" });
+  expect(channelToken(CHANNEL)).toBeNull();
 });
 
 it("refuses a channel or response that reports another server without retrying", async () => {

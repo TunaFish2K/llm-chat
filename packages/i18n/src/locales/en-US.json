@@ -1598,7 +1598,6 @@
   "ServerChannelSettings.add": "Add",
   "ServerChannelSettings.error_invalid": "Enter a valid address, such as https://example.com:8443",
   "ServerChannelSettings.error_scheme": "Channels must use the same {{value1}} scheme as this page",
-  "ServerChannelSettings.error_site": "Channels must belong to the same site as the current address (same parent domain or same IP)",
   "ServerChannelSettings.error_current": "This is the current address",
   "ServerChannelSettings.error_duplicate": "This channel is already added",
   "ServerChannelSettings.not_saved": "Channel settings were not saved and may be lost after a refresh.",

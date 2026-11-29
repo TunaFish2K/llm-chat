@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiRequestError, api, endpoints, onAuthRequired } from "./api";
 import { offlineStore } from "./offline-history";
+import { channelToken, SERVER_CHANNELS_KEY } from "./server-channel";
 
 function mockResponse(status: number, body: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -421,4 +422,23 @@ it("disables automatic retries for long-running endpoints", async () => {
     await expect(call()).rejects.toMatchObject({ status: 503 });
     expect(fetchMock).toHaveBeenCalledOnce();
   }
+});
+
+it("stores, rotates, and clears the channel bearer token on login, password change, and logout", async () => {
+  const channel = "http://other.example:4000";
+  localStorage.setItem(SERVER_CHANNELS_KEY, JSON.stringify({ channels: [channel], active: channel, boundServerId: "srv" }));
+  window.dispatchEvent(new StorageEvent("storage", { key: SERVER_CHANNELS_KEY }));
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.endsWith("/api/identity")) return mockResponse(200, { id: "srv" });
+    if (url.endsWith("/api/auth/login")) return mockResponse(200, { ok: true, token: "tok-a" });
+    if (url.endsWith("/api/auth/password")) return mockResponse(200, { ok: true, sessionsRevoked: 1, token: "tok-b" });
+    return new Response(null, { status: 204 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await endpoints.login("pw");
+  expect(channelToken(channel)).toBe("tok-a");
+  await endpoints.changePassword("pw2");
+  expect(channelToken(channel)).toBe("tok-b");
+  await endpoints.logout();
+  expect(channelToken(channel)).toBeNull();
 });
