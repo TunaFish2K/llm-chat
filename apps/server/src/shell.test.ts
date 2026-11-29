@@ -37,3 +37,17 @@ it("bounds output and reports spawn errors and pre-cancellation", async () => {
   const controller = new AbortController(); controller.abort();
   expect(() => executeShell("true", "/tmp", 3000, controller.signal)).toThrow();
 });
+
+it("inherits host environment and shell capabilities in direct host mode", async () => {
+  const previous = process.env.LLM_CHAT_DIRECT_SHELL_TEST;
+  process.env.LLM_CHAT_DIRECT_SHELL_TEST = "host-env-ok";
+  try {
+    const direct = JSON.parse(await executeShell("printf '%s' \"$LLM_CHAT_DIRECT_SHELL_TEST\"", "/tmp", 3000, new AbortController().signal, { directHost: true }));
+    expect(direct.stdout).toBe("host-env-ok");
+    const isolated = JSON.parse(await executeShell("printf '%s' \"$LLM_CHAT_DIRECT_SHELL_TEST\"", "/tmp", 3000, new AbortController().signal));
+    expect(isolated.stdout).toBe("");
+  } finally {
+    if (previous === undefined) delete process.env.LLM_CHAT_DIRECT_SHELL_TEST;
+    else process.env.LLM_CHAT_DIRECT_SHELL_TEST = previous;
+  }
+});

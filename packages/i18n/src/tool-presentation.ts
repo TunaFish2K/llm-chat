@@ -102,6 +102,23 @@ export function localizedToolFormatters(name: string, locale: Locale) {
         } else if (name === "search_web" && Array.isArray(value)) {
           detail = value.map((item) => object(item) ? `**${inline(item.title ?? t("tool.result"))}**\n\n${typeof item.url === "string" && /^https?:\/\//.test(item.url) ? `<${item.url.replace(/[<>\s]/g, encodeURIComponent)}>` : ""}\n\n${inline(item.snippet ?? item.text ?? item.content ?? "")}` : fields(item)).join("\n\n");
         } else if (name === "use_skill" && typeof value === "string") detail = value;
+        else if (name === "workspace_read_file" && typeof value === "string") {
+          const newline = value.indexOf("\n");
+          if (value.startsWith("[path:") && newline > 0) {
+            summary = error ? summary : inline(value.slice(1, newline - 1));
+            detail = code(value.slice(newline + 1), language(input.path));
+          } else {
+            detail = code(value, language(input.path));
+          }
+        } else if (name === "workspace_edit_file" && typeof value === "string") {
+          const newline = value.indexOf("\n");
+          if (newline > 0) {
+            summary = error ? summary : inline(value.slice(0, newline));
+            detail = code(value.slice(newline + 1), "diff");
+          } else {
+            detail = code(value, "diff");
+          }
+        }
         return normalizeToolMarkdown({ summary, detail });
       }
     };

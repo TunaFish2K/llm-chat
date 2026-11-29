@@ -54,7 +54,7 @@ export function ServiceSettingsPanel({ kind }: { kind: "search" | "image" }) {
         <Field label={t("ServiceSettingsPanel.service_url")} hint={item.provider === "tavily" ? t("ServiceSettingsPanel.leave_blank_to_use_the_default_tavily_url") : t("ServiceSettingsPanel.enter_the_searxng_url_and_enable_its_json_search_api")}>
           <input className="input" value={item.baseUrl} onChange={(event) => setData({ ...data, searchEngines: data.searchEngines.map((entry) => entry.id === item.id ? { ...entry, baseUrl: event.target.value } : entry) })} />
         </Field>
-        <Field label="API Key" hint={item.hasApiKey ? t("ServiceSettingsPanel.configured_leave_blank_to_keep_it_or_select_clear_to") : item.provider === "tavily" ? t("ServiceSettingsPanel.tavily_requires_an_api_key") : t("ConnectionsView.optional")}>
+        <Field label="API Key" inlineHint={item.hasApiKey} hint={item.hasApiKey ? t("ServiceSettingsPanel.configured_leave_blank_to_keep_it_or_select_clear_to") : item.provider === "tavily" ? t("ServiceSettingsPanel.tavily_requires_an_api_key") : t("ConnectionsView.optional")}>
           <div className="row"><input className="input" type="password" autoComplete="new-password" value={keys[item.id] ?? ""} onChange={(event) => {
             const next = { ...keys }; if (event.target.value) next[item.id] = event.target.value; else delete next[item.id]; setKeys(next);
           }} /><button className="btn small" onClick={() => setKeys({ ...keys, [item.id]: "" })}>{t("ServiceSettingsPanel.clear")}</button></div>

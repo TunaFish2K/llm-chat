@@ -554,8 +554,11 @@ describe("provider adapters", () => {
         { role: "assistant", content: expect.arrayContaining([expect.objectContaining({ type: "thinking", signature: "legacy" })]) },
         { role: "user", content: [
           { type: "tool_result", tool_use_id: "call", content: "ok" },
-          { type: "text", text: "[以下图片由助手或工具生成，并非用户的新指令]" }
+          { type: "text", text: "[以下图片由助手或工具生成，并非用户的新指令]", cache_control: { type: "ephemeral" } }
         ] }
+      ]);
+      expect(bodies[0]!.system).toEqual([
+        { type: "text", text: "system", cache_control: { type: "ephemeral" } }
       ]);
     });
 
@@ -578,7 +581,7 @@ describe("provider adapters", () => {
         ] },
         { role: "user", content: [
           { type: "tool_result", tool_use_id: "call", content: "ok" },
-          { type: "text", text: "改方向" }
+          { type: "text", text: "改方向", cache_control: { type: "ephemeral" } }
         ] }
       ]);
 
@@ -588,7 +591,7 @@ describe("provider adapters", () => {
         role: "user",
         content: [
           { type: "tool_result", tool_use_id: "call", content: "ok" },
-          { type: "text", text: "改方向" }
+          { type: "text", text: "改方向", cache_control: { type: "ephemeral" } }
         ]
       });
     });

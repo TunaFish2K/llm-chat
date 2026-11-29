@@ -187,8 +187,12 @@ function trimContext(
     remaining = remaining.slice(removeCount);
     omitted += removeCount;
   }
-  const messages = composeProviderMessages(remaining, preparedImages, compiled, []);
-  const finalEstimate = estimateTokens(countedPrompt, messages, compiled.tools);
+  let messages = composeProviderMessages(remaining, preparedImages, compiled, []);
+  let finalEstimate = estimateTokens(countedPrompt, messages, compiled.tools);
+  if (finalEstimate > budget) {
+    messages = pruneOlderToolOutputs(messages, countedPrompt, compiled.tools, budget);
+    finalEstimate = estimateTokens(countedPrompt, messages, compiled.tools);
+  }
   return {
     systemPrompt: compiled.systemPrompt,
     messages,
@@ -260,7 +264,12 @@ async function summarizeContext(
     });
   }
 
-  const messages = composeProviderMessages(remaining, preparedImages, compiled, []);
+  let messages = composeProviderMessages(remaining, preparedImages, compiled, []);
+  let finalEstimate = estimateTokens(countedSystem(), messages, compiled.tools);
+  if (finalEstimate > budget) {
+    messages = pruneOlderToolOutputs(messages, countedSystem(), compiled.tools, budget);
+    finalEstimate = estimateTokens(countedSystem(), messages, compiled.tools);
+  }
   return {
     systemPrompt: composedSystem(),
     messages,
@@ -269,7 +278,7 @@ async function summarizeContext(
       policy: record.agentSnapshot.execution.contextPolicy,
       strategy: summaryText ? "summary" : "raw",
       omittedMessages: allMessages.length - remaining.length,
-      estimatedInputTokens: estimateTokens(countedSystem(), messages, compiled.tools),
+      estimatedInputTokens: finalEstimate,
       summaryUsed: Boolean(summaryText),
       summaryId,
       fallbackReason: null
@@ -393,11 +402,11 @@ async function generateSummary(
   const prompt = [
     previousSummary ? `现有摘要：\n${previousSummary}` : "",
     `需要合并的对话：\n${transcript}`,
-    "请输出一份紧凑、客观的中文上下文摘要。保留用户要求、事实、约束、未完成事项和重要代码细节，不要增加推测。"
+    "请输出一份紧凑、结构化、客观的中文上下文摘要，按以下维度保留高价值信息（无内容可略）：\n1. 用户目标与约束\n2. 已完成工作与已验证结论\n3. 涉及或修改过的关键文件路径、符号与配置\n4. 尚未解决的问题、报错与下一步计划\n不要编造或推测未出现的事实。"
   ].filter(Boolean).join("\n\n");
   const summarySettings: GenerationSettings = {
     common: {
-      maxOutputTokens: Math.min(1024, model.maxOutputTokens),
+      maxOutputTokens: Math.min(2048, model.maxOutputTokens),
       stopSequences: [],
       ...(model.capabilities.temperature ? { temperature: 0 } : {})
     },
@@ -428,6 +437,45 @@ async function generateSummary(
   }
   if (!text.trim()) throw withMessage(new ContextError("summary_empty", "上下文摘要模型没有返回文本"), "error.the_context_summary_model_returned_no_text");
   return { text: text.trim(), usage };
+}
+
+function pruneOlderToolOutputs(
+  messages: ProviderMessage[],
+  countedPrompt: string,
+  tools: ProviderToolDefinition[] | undefined,
+  budget: number
+): ProviderMessage[] {
+  const toolMessageIndices = messages
+    .map((message, index) => (message.role === "tool" && message.toolResults?.length ? index : -1))
+    .filter((index) => index >= 0);
+  if (toolMessageIndices.length <= 2) return messages;
+
+  let current = messages;
+  for (const keepRecent of [6, 4, 2]) {
+    if (estimateTokens(countedPrompt, current, tools) <= budget) return current;
+    const cutoff = toolMessageIndices.length > keepRecent
+      ? toolMessageIndices[toolMessageIndices.length - keepRecent]!
+      : -1;
+    if (cutoff < 0) continue;
+    let changed = false;
+    current = current.map((message, index) => {
+      if (index >= cutoff || message.role !== "tool" || !message.toolResults?.length) return message;
+      const toolResults = message.toolResults.map((result) => {
+        if (result.content.length <= 1200) return result;
+        changed = true;
+        const head = result.content.slice(0, 300);
+        const tail = result.content.slice(-300);
+        const omitted = result.content.length - 600;
+        return {
+          ...result,
+          content: `${head}\n... [pruned ${omitted} chars of older ${result.name} output to fit context budget; re-read if needed] ...\n${tail}`
+        };
+      });
+      return { ...message, toolResults };
+    });
+    if (!changed) break;
+  }
+  return current;
 }
 
 function availableInputBudget(model: ModelDto, reservedOutputTokens: number): number {

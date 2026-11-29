@@ -1,4 +1,5 @@
 import { DelayedLoading } from "../DelayedLoading";
+import { InfoHint } from "../InfoHint";
 import { Modal } from "../AnimatedModal";
 export { Modal };
 import { t, useLocale } from "../../lib/i18n";
@@ -120,12 +121,14 @@ export function LoadingState({ label = t("index.loading_2") }: { label?: string 
 export function Field({
   label,
   hint,
+  inlineHint = false,
   children,
   htmlFor,
   wide
 }: {
   label: string;
   hint?: string | undefined;
+  inlineHint?: boolean;
   children: ReactNode;
   htmlFor?: string | undefined;
   wide?: boolean;
@@ -133,20 +136,24 @@ export function Field({
   useLocale();
   return (
     <div className={wide ? "field span-2" : "field"}>
-      <label htmlFor={htmlFor}>{label}</label>
+      {hint && !inlineHint
+        ? <InfoHint as="label" htmlFor={htmlFor} text={hint}>{label}</InfoHint>
+        : <label htmlFor={htmlFor}>{label}</label>}
       {children}
-      {hint ? <span className="hint">{hint}</span> : null}
+      {hint && inlineHint ? <span className="hint">{hint}</span> : null}
     </div>
   );
 }
 
 export function Toggle({
   label,
+  hint,
   checked,
   onChange,
   disabled
 }: {
   label: string;
+  hint?: string | undefined;
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
@@ -160,7 +167,7 @@ export function Toggle({
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
       />
-      <span>{label}</span>
+      <span>{hint ? <InfoHint text={hint}>{label}</InfoHint> : label}</span>
     </label>
   );
 }

@@ -195,23 +195,25 @@ describe("workspace tools", () => {
     )).rejects.toThrow("相对工作区");
   });
 
-  it("lists, reads, writes, and enforces overwrite rules", async () => {
+  it("lists, reads with line numbers and pagination, writes, and enforces overwrite rules", async () => {
     const store = createStore();
     const tools = await buildServerTools(store);
     const write = tool(tools, "workspace_write_file");
     const read = tool(tools, "workspace_read_file");
-    await write.execute({ path: "/workspace/docs/note.txt", text: "hello" }, signal());
-    expect(JSON.parse(await read.execute({ path: "docs/note.txt" }, signal()))).toEqual({
-      path: "docs/note.txt", text: "hello"
-    });
+    await write.execute({ path: "/workspace/docs/note.txt", text: "hello\nworld\nthird\n" }, signal());
+    expect(await read.execute({ path: "docs/note.txt" }, signal())).toBe(
+      "[path: docs/note.txt | lines 1-3 of 3]\n1| hello\n2| world\n3| third"
+    );
+    expect(await read.execute({ path: "docs/note.txt", offset: 2, limit: 1 }, signal())).toBe(
+      "[path: docs/note.txt | lines 2-2 of 3 | truncated — call workspace_read_file with offset=3 to continue]\n2| world"
+    );
     await expect(write.execute({ path: "docs/note.txt", text: "no", overwrite: false }, signal()))
       .rejects.toThrow("already exists");
     await write.execute({ path: "docs/note.txt", text: "updated", overwrite: true }, signal());
-    const listed = JSON.parse(await tool(tools, "workspace_list").execute({ path: "/workspace", recursive: true }, signal()));
-    expect(listed).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: "docs", type: "directory" }),
-      expect.objectContaining({ path: "docs/note.txt", type: "file" })
-    ]));
+    const listed = await tool(tools, "workspace_list").execute({ path: "/workspace", recursive: true }, signal());
+    expect(listed.split("\n")).toEqual(["docs/", "docs/note.txt"]);
+    writeFileSync(join(store.dataDir, "workspace", "bin.dat"), Buffer.from([0x89, 0x50, 0x00, 0x01]));
+    await expect(read.execute({ path: "bin.dat" }, signal())).rejects.toThrow(/binary/i);
     store.close();
   });
 
@@ -223,11 +225,11 @@ describe("workspace tools", () => {
       path: "llm-chat/README.md", text: "workspace relative\n"
     }, signal()));
     expect(written.path).toBe("llm-chat/README.md");
-    expect(JSON.parse(await tool(tools, "workspace_read_file").execute({ path: written.path }, signal())))
-      .toEqual({ path: "llm-chat/README.md", text: "workspace relative\n" });
+    expect(await tool(tools, "workspace_read_file").execute({ path: written.path }, signal()))
+      .toBe("[path: llm-chat/README.md | lines 1-1 of 1]\n1| workspace relative");
     expect(JSON.parse(await tool(tools, "workspace_glob").execute({ pattern: "." }, signal()))).toEqual(["."]);
-    expect(JSON.parse(await tool(tools, "workspace_list").execute({ path: "." }, signal())))
-      .toEqual(expect.arrayContaining([expect.objectContaining({ path: "llm-chat", type: "directory" })]));
+    expect((await tool(tools, "workspace_list").execute({ path: "." }, signal())).split("\n"))
+      .toContain("llm-chat/");
     const shellResult = JSON.parse(await tool(tools, "workspace_shell").execute({
       command: `cat ${written.path}`, cwd: "."
     }, signal()));
@@ -241,13 +243,13 @@ describe("workspace tools", () => {
     store.updateToolSettings({ workspaceShellEnabled: true });
     const tools = await buildServerTools(store);
     await tool(tools, "workspace_write_file").execute({ path: "/workspace/project/file.txt", text: "legacy" }, signal());
-    expect(JSON.parse(await tool(tools, "workspace_read_file").execute({ path: "/workspace/project/file.txt" }, signal())))
-      .toMatchObject({ path: "project/file.txt", text: "legacy" });
+    expect(await tool(tools, "workspace_read_file").execute({ path: "/workspace/project/file.txt" }, signal()))
+      .toBe("[path: project/file.txt | lines 1-1 of 1]\n1| legacy");
     expect(JSON.parse(await tool(tools, "workspace_glob").execute({ pattern: "/workspace/project/*.txt" }, signal())))
       .toEqual(["project/file.txt"]);
-    expect(JSON.parse(await tool(tools, "workspace_grep").execute({
+    expect(await tool(tools, "workspace_grep").execute({
       query: "legacy", pattern: "/workspace/project/*.txt"
-    }, signal()))).toEqual([expect.objectContaining({ path: "project/file.txt" })]);
+    }, signal())).toBe("project/file.txt:1:legacy");
     await expect(tool(tools, "workspace_shell").execute({
       command: "test -f file.txt", cwd: "/workspace/project"
     }, signal())).resolves.toBeTruthy();
@@ -259,56 +261,76 @@ describe("workspace tools", () => {
     store.close();
   });
 
-  it("edits exact text once or everywhere and rejects ambiguous or absent matches", async () => {
+  it("edits with exact, line-prefix, EOL, and trailing-space fallbacks and returns diffs and diagnostics", async () => {
     const store = createStore();
     const tools = await buildServerTools(store);
-    await tool(tools, "workspace_write_file").execute({ path: "repeat.txt", text: "one two one" }, signal());
+    await tool(tools, "workspace_write_file").execute({ path: "repeat.txt", text: "one two one\nalpha  \nbeta\n" }, signal());
     const edit = tool(tools, "workspace_edit_file");
     await expect(edit.execute({ path: "repeat.txt", old_text: "one", new_text: "1" }, signal()))
-      .rejects.toThrow("occurs 2 times");
-    expect(JSON.parse(await edit.execute({
+      .rejects.toThrow(/occurs 2 times.*lines 1, 1/);
+    const replaced = await edit.execute({
       path: "repeat.txt", old_text: "one", new_text: "1", replace_all: true
-    }, signal()))).toMatchObject({ path: "repeat.txt", replacements: 2 });
-    await expect(edit.execute({ path: "repeat.txt", old_text: "missing", new_text: "" }, signal()))
-      .rejects.toThrow("was not found");
-    expect(JSON.parse(await tool(tools, "workspace_read_file").execute({ path: "repeat.txt" }, signal())).text)
-      .toBe("1 two 1");
+    }, signal());
+    expect(replaced).toContain("Edited repeat.txt (2 replacements");
+    expect(replaced).toContain("-one two one");
+    expect(replaced).toContain("+1 two 1");
+    // Strips accidental line-number prefix and handles trailing whitespace cleanly
+    const fuzzy = await edit.execute({
+      path: "repeat.txt", old_text: "2| alpha\n3| beta", new_text: "ALPHA\nbeta"
+    }, signal());
+    expect(fuzzy).toContain("-alpha  ");
+    expect(fuzzy).toContain("+ALPHA");
+    await expect(edit.execute({ path: "repeat.txt", old_text: "ALPHA\nwrong_line", new_text: "" }, signal()))
+      .rejects.toThrow(/was not found.*Nearest matching lines/);
+    expect(await tool(tools, "workspace_read_file").execute({ path: "repeat.txt" }, signal()))
+      .toContain("1| 1 two 1\n2| ALPHA\n3| beta");
     store.close();
   });
 
-  it("supports confined glob and grep with regex, line truncation, and file-size filtering", async () => {
+  it("supports confined glob and grep with regex, context, files_only, line clipping, and file-size filtering", async () => {
     const store = createStore();
     const tools = await buildServerTools(store);
     const workspace = join(store.dataDir, "workspace");
     mkdirSync(join(workspace, "src"), { recursive: true });
-    writeFileSync(join(workspace, "src", "a.ts"), `Alpha\n${"x".repeat(2_200)} needle\nbeta`);
+    writeFileSync(join(workspace, "src", "a.ts"), `Alpha\n${"x".repeat(600)} needle\nbeta\n`);
     writeFileSync(join(workspace, "src", "big.ts"), Buffer.alloc(8 * 1024 * 1024 + 1, 65));
     expect(JSON.parse(await tool(tools, "workspace_glob").execute({ pattern: "**/*.ts" }, signal())))
       .toEqual(expect.arrayContaining(["src/a.ts", "src/big.ts"]));
-    const plain = JSON.parse(await tool(tools, "workspace_grep").execute({ query: "NEEDLE", pattern: "**/*.ts" }, signal()));
-    expect(plain).toEqual([expect.objectContaining({ path: "src/a.ts", line: 2 })]);
-    expect(plain[0].text).toHaveLength(2_000);
-    const regex = JSON.parse(await tool(tools, "workspace_grep").execute({ query: "^(alpha|beta)$", regex: true }, signal()));
-    expect(regex.map((item: { line: number }) => item.line)).toEqual([1, 3]);
+    const plain = await tool(tools, "workspace_grep").execute({ query: "NEEDLE", pattern: "**/*.ts" }, signal());
+    expect(plain).toContain("src/a.ts:2:");
+    expect(plain.length).toBeLessThanOrEqual(505);
+    const withCtx = await tool(tools, "workspace_grep").execute({ query: "NEEDLE", pattern: "**/*.ts", context_lines: 1 }, signal());
+    expect(withCtx).toContain("src/a.ts-1-Alpha");
+    expect(withCtx).toContain("src/a.ts-3-beta");
+    const filesOnly = await tool(tools, "workspace_grep").execute({ query: "NEEDLE", files_only: true }, signal());
+    expect(filesOnly).toBe("src/a.ts");
+    const regex = await tool(tools, "workspace_grep").execute({ query: "^(alpha|beta)$", regex: true }, signal());
+    expect(regex.split("\n")).toEqual(["src/a.ts:1:Alpha", "src/a.ts:3:beta"]);
     await expect(tool(tools, "workspace_glob").execute({ pattern: "../*" }, signal())).rejects.toThrow("relative");
     await expect(tool(tools, "workspace_grep").execute({ query: "[", regex: true }, signal())).rejects.toThrow();
     store.close();
   });
 
-  it("caps directory, glob, and grep result counts", async () => {
+  it("caps directory, glob, and grep result counts and ignores noisy directories recursively", async () => {
     const store = createStore();
     const tools = await buildServerTools(store);
     const workspace = join(store.dataDir, "workspace");
     const many = join(workspace, "many");
     mkdirSync(many);
-    for (let index = 0; index < 1_005; index += 1) writeFileSync(join(many, `${index}.txt`), "match\n");
-    const listed = JSON.parse(await tool(tools, "workspace_list").execute({ path: "many" }, signal()));
+    mkdirSync(join(workspace, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(workspace, "node_modules", "pkg", "index.js"), "ignored");
+    for (let index = 0; index < 510; index += 1) writeFileSync(join(many, `${index}.txt`), "match\n");
+    const listed = (await tool(tools, "workspace_list").execute({ path: "many" }, signal())).split("\n");
+    expect(listed).toHaveLength(501);
+    expect(listed.at(-1)).toContain("Truncated at 500");
+    const recursive = await tool(tools, "workspace_list").execute({ path: ".", recursive: true, max_depth: 2 }, signal());
+    expect(recursive).not.toContain("node_modules/");
     const globbed = JSON.parse(await tool(tools, "workspace_glob").execute({ pattern: "many/*.txt" }, signal()));
-    expect(listed).toHaveLength(1_000);
-    expect(globbed).toHaveLength(1_000);
-    writeFileSync(join(workspace, "lines.txt"), Array(510).fill("match").join("\n"));
-    const grepped = JSON.parse(await tool(tools, "workspace_grep").execute({ query: "match", pattern: "lines.txt" }, signal()));
-    expect(grepped).toHaveLength(500);
+    expect(globbed).toHaveLength(510);
+    writeFileSync(join(workspace, "lines.txt"), Array(120).fill("match").join("\n"));
+    const grepped = (await tool(tools, "workspace_grep").execute({ query: "match", pattern: "lines.txt" }, signal())).split("\n");
+    expect(grepped).toHaveLength(101);
+    expect(grepped.at(-1)).toContain("Truncated at 100");
     store.close();
   });
 
@@ -341,7 +363,7 @@ describe("workspace tools", () => {
     }, signal())).rejects.toThrow("outside /workspace");
     expect(existsSync(join(outsideDirectory, "new"))).toBe(false);
     writeFileSync(outside, "secret");
-    expect(await tool(tools, "workspace_grep").execute({ query: "secret" }, signal())).toBe("[]");
+    expect(await tool(tools, "workspace_grep").execute({ query: "secret" }, signal())).toBe("No matches found.");
     writeFileSync(join(workspace, "large.txt"), Buffer.alloc(8 * 1024 * 1024 + 1));
     await expect(tool(tools, "workspace_read_file").execute({ path: "large.txt" }, signal()))
       .rejects.toThrow("larger than 8 MiB");
@@ -432,7 +454,7 @@ describe("fetch and search tools", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(2 * 1024 * 1024 + 1))));
     await expect(fetchTool.execute({ url: "https://93.184.216.34/" }, signal())).rejects.toThrow("larger than 2 MiB");
     vi.stubGlobal("fetch", vi.fn(async () => new Response("x".repeat(140_000), { headers: { "content-type": "text/plain" } })));
-    expect(JSON.parse(await fetchTool.execute({ url: "https://93.184.216.34/" }, signal())).text).toHaveLength(128 * 1024);
+    expect(JSON.parse(await fetchTool.execute({ url: "https://93.184.216.34/" }, signal())).text).toHaveLength(32 * 1024);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302 })));
     await expect(fetchTool.execute({ url: "https://93.184.216.34/" }, signal())).rejects.toThrow("Location");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302, headers: { location: "/again" } })));
@@ -542,7 +564,7 @@ describe("memory, chat, skill, and large-output tools", () => {
 
   it("persists large output under a sanitized private filename and returns a head-and-tail preview", async () => {
     const store = createStore();
-    expect(await persistLargeToolOutput(store, "small", "x".repeat(40_000))).toHaveLength(40_000);
+    expect(await persistLargeToolOutput(store, "small", "x".repeat(20_000))).toHaveLength(20_000);
     const output = `HEAD_MARKER_${"x".repeat(140_000)}_TAIL_MARKER`;
     const preview = await persistLargeToolOutput(store, "../unsafe call", output);
     const path = join(store.dataDir, "tool_outputs", ".._unsafe_call.txt");
@@ -563,8 +585,8 @@ describe("memory, chat, skill, and large-output tools", () => {
       exitCode: 23, stdout: "x".repeat(100_000), stderr: "y".repeat(100_000) + "root cause", timedOut: false, cancelled: false
     })));
     expect(balanced).toMatchObject({ exitCode: 23, truncated: true, timedOut: false, cancelled: false });
-    expect(balanced.stdout).toHaveLength(64 * 1024);
-    expect(balanced.stderr).toHaveLength(64 * 1024);
+    expect(balanced.stdout).toHaveLength(16 * 1024);
+    expect(balanced.stderr).toHaveLength(16 * 1024);
     expect(balanced.stderr).toMatch(/root cause$/);
     expect(existsSync(balanced.fullOutputPath)).toBe(true);
 
@@ -572,7 +594,7 @@ describe("memory, chat, skill, and large-output tools", () => {
       exitCode: 1, stdout: "ok", stderr: "z".repeat(150_000) + "tail", timedOut: false, cancelled: false
     })));
     expect(skewed.stdout).toBe("ok");
-    expect(skewed.stderr).toHaveLength(128 * 1024 - 2);
+    expect(skewed.stderr).toHaveLength(32 * 1024 - 2);
     expect(skewed.stderr).toMatch(/tail$/);
     store.close();
   });
@@ -672,12 +694,15 @@ it("bounds workspace searches and resolves legacy attachment paths without escap
   const tools = await buildServerTools(store, false, { attachmentWorkspacePath: attachments });
   const write = tool(tools, "workspace_write_file");
   await write.execute({ workspace: "attachments", path: "/attachments/log.txt", text: "needle\n".repeat(550), overwrite: false }, signal());
-  expect(JSON.parse(await tool(tools, "workspace_grep").execute({ workspace: "attachments", query: "needle" }, signal()))).toHaveLength(500);
-  expect(JSON.parse(await tool(tools, "workspace_list").execute({ workspace: "attachments", path: "/attachments/" }, signal()))[0].path).toBe("log.txt");
+  const grepLines = (await tool(tools, "workspace_grep").execute({ workspace: "attachments", query: "needle", limit: 500 }, signal())).split("\n");
+  expect(grepLines).toHaveLength(501);
+  expect(await tool(tools, "workspace_list").execute({ workspace: "attachments", path: "/attachments/" }, signal())).toBe("log.txt");
   await tool(tools, "workspace_edit_file").execute({ workspace: "attachments", path: "log.txt", old_text: "needle", replace_all: true }, signal());
-  expect(JSON.parse(await tool(tools, "workspace_read_file").execute({ workspace: "attachments", path: "/attachments/log.txt" }, signal())).text).toBe("\n".repeat(550));
+  expect(await tool(tools, "workspace_read_file").execute({ workspace: "attachments", path: "/attachments/log.txt", limit: 3 }, signal())).toBe(
+    "[path: log.txt | lines 1-3 of 550 | truncated — call workspace_read_file with offset=4 to continue]\n1| \n2| \n3| "
+  );
   symlinkSync(join(attachments, "log.txt"), join(attachments, "link.txt"));
-  expect(JSON.parse(await tool(tools, "workspace_list").execute({ workspace: "attachments" }, signal()))).toContainEqual(expect.objectContaining({ path: "link.txt", type: "other" }));
+  expect((await tool(tools, "workspace_list").execute({ workspace: "attachments" }, signal())).split("\n")).toContain("link.txt (other)");
   for (const path of ["/workdir/", "/workspace/"]) {
     expect(JSON.parse(await tool(tools, "workspace_glob").execute({ pattern: path }, signal()))).toEqual(["."]);
   }
@@ -686,4 +711,28 @@ it("bounds workspace searches and resolves legacy attachment paths without escap
   writeFileSync(join(store.dataDir, "skills", "plain", "SKILL.md"), "Plain instructions without metadata");
   const skill = tool(await buildServerTools(store), "use_skill");
   expect(await skill.execute({ name: "plain" }, signal())).toBe("Plain instructions without metadata");
+});
+
+it("disables readonly sandbox and inherits host env when host sandbox is false, while keeping approvals and workspace bounds", async () => {
+  const store = createStore();
+  const prev = process.env.LLM_CHAT_HOST_SANDBOX_OFF;
+  process.env.LLM_CHAT_HOST_SANDBOX_OFF = "direct-host-ok";
+  try {
+    const tools = await buildServerTools(store, true, {
+      environment: { type: "host", sandbox: false },
+      readonlyShell: { available: true, error: null, execute: vi.fn() } as never
+    });
+    expect(tools.some((entry) => entry.definition.name === "workspace_shell_readonly")).toBe(false);
+    const shell = tool(tools, "workspace_shell");
+    expect(await shell.requiresApproval({ command: "pwd" })).toBe(true);
+    expect(shell.definition.description).toContain("directly on the host");
+    const output = JSON.parse(await shell.execute({ command: "printf '%s' \"$LLM_CHAT_HOST_SANDBOX_OFF\"" }, signal()));
+    expect(output.stdout).toBe("direct-host-ok");
+    await expect(tool(tools, "workspace_read_file").execute({ path: "../outside.txt" }, signal())).rejects.toThrow("escapes /workspace");
+    await expect(tool(tools, "fetch_url").execute({ url: "http://127.0.0.1:8080" }, signal())).rejects.toThrow("Private or loopback");
+  } finally {
+    if (prev === undefined) delete process.env.LLM_CHAT_HOST_SANDBOX_OFF;
+    else process.env.LLM_CHAT_HOST_SANDBOX_OFF = prev;
+    store.close();
+  }
 });

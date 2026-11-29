@@ -736,47 +736,105 @@ describe("GenerationRunner tools and approval", () => {
     expect(result.toolCalls[0]).toMatchObject({ approvalState: "failed", error: message, output: JSON.stringify({ error: message }) });
   });
 
-  it("normalizes malformed tool arguments as a generation failure", async () => {
+  it("returns malformed tool arguments to the model for self-correction instead of failing the turn", async () => {
     const store = createStore();
     const generation = seedGeneration(store);
-    const runner = makeRunner(store, { stream: () => events([toolCall("bad-args", "unknown", "[1]")]) });
+    const echo = serverTool("echo", async (input) => String(input.text ?? ""));
+    const scripts: ProviderEvent[][] = [
+      [toolCall("bad-args", "echo", "[1]")],
+      [toolCall("fixed-args", "echo", '{"text":"recovered"}')],
+      [{ type: "block", index: 0, blockType: "text", content: "all good", complete: true }, { type: "complete", stopReason: "stop" }]
+    ];
+    const runner = makeRunner(store, {
+      buildTools: async () => [echo],
+      stream: () => events(scripts.shift()!)
+    });
     runner.start(generation.generationId);
 
     const result = await terminal(store, generation.generationId);
-    expect(result).toMatchObject({ status: "failed", error: { code: "generation_failed" } });
-    expect(result.error?.message).toContain("Invalid tool arguments: Tool arguments must be an object");
-    expect(result.toolCalls).toEqual([]);
+    expect(result.status).toBe("completed");
+    expect(result.toolCalls[0]).toMatchObject({
+      id: "bad-args",
+      approvalState: "failed",
+      error: expect.stringContaining("Invalid tool arguments: Tool arguments must be an object")
+    });
+    expect(result.toolCalls[1]).toMatchObject({
+      id: "fixed-args",
+      approvalState: "completed",
+      output: "recovered"
+    });
   });
 
-  it("stores large tool output out of line", async () => {
+  it("executes consecutive concurrency-safe read-only tools in parallel", async () => {
     const store = createStore();
     const generation = seedGeneration(store);
-    const tool = serverTool("large", async () => "x".repeat(140_000));
+    let inFlight = 0;
+    let peak = 0;
+    const makeRead = (name: string) => serverTool(name, async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 40));
+      inFlight -= 1;
+      return `ok:${name}`;
+    });
+    const scripts: ProviderEvent[][] = [
+      [
+        toolCall("r1", "workspace_read_file", '{"path":"a.ts"}'),
+        toolCall("r2", "workspace_grep", '{"query":"foo"}'),
+        toolCall("r3", "workspace_glob", '{"pattern":"*.ts"}')
+      ],
+      [{ type: "complete", stopReason: "stop" }]
+    ];
+    const runner = makeRunner(store, {
+      buildTools: async () => [makeRead("workspace_read_file"), makeRead("workspace_grep"), makeRead("workspace_glob")],
+      stream: () => events(scripts.shift()!)
+    });
+    runner.start(generation.generationId);
+
+    const result = await terminal(store, generation.generationId);
+    expect(result.status).toBe("completed");
+    expect(peak).toBeGreaterThanOrEqual(2);
+    expect(result.toolCalls.map((call) => call.output)).toEqual(["ok:workspace_read_file", "ok:workspace_grep", "ok:workspace_glob"]);
+  });
+
+  it("stores large tool output in the conversation attachment workspace so the model can read it", async () => {
+    const store = createStore();
+    const generation = seedGeneration(store);
+    const record = store.getGenerationRecord(generation.generationId)!;
+    const tool = serverTool("large", async () => "x".repeat(45_000));
     const scripts: ProviderEvent[][] = [[toolCall("call-large", "large", "{}")], [{ type: "complete", stopReason: "stop" }]];
     const runner = makeRunner(store, { buildTools: async () => [tool], stream: () => events(scripts.shift()!) });
     runner.start(generation.generationId);
 
     const result = await terminal(store, generation.generationId);
-    expect(result.toolCalls[0]?.output).toContain("[Output truncated: 140000 characters.");
-    expect(existsSync(resolve(store.dataDir, "tool_outputs/call-large.txt"))).toBe(true);
+    expect(result.toolCalls[0]?.output).toContain("[Output truncated: 45000 characters.");
+    expect(result.toolCalls[0]?.output).toContain('workspace="attachments", path="tool-outputs/call-large.txt"');
+    expect(existsSync(resolve(store.dataDir, "attachment-workspaces", record.conversationId, "tool-outputs/call-large.txt"))).toBe(true);
   });
 
-  it("uses the Agent's configurable maximum tool rounds", async () => {
+  it("wraps up gracefully without tools when reaching the Agent's maximum tool rounds", async () => {
     const store = createStore();
     const generation = seedGeneration(store);
+    const record = store.getGenerationRecord(generation.generationId)!;
+    const maxRounds = record.agentSnapshot.execution.maxToolRounds!;
     let step = 0;
     const tool = serverTool("loop", async () => "again");
-    const stream = vi.fn(() => events([toolCall(`loop-${step++}`, "loop", "{}")]));
+    const stream = vi.fn((_protocol, req) => {
+      if ((req.tools ?? []).length === 0) {
+        return events([
+          { type: "block", index: 0, blockType: "text", content: "Reached limit; summary of progress.", complete: true },
+          { type: "complete", stopReason: "stop" }
+        ]);
+      }
+      return events([toolCall(`loop-${step++}`, "loop", "{}")]);
+    });
     const runner = makeRunner(store, { buildTools: async () => [tool], stream });
     runner.start(generation.generationId);
 
     const result = await terminal(store, generation.generationId);
-    expect(stream).toHaveBeenCalledTimes(32);
-    expect(result).toMatchObject({
-      status: "failed",
-      error: { code: "generation_failed", message: "Tool execution exceeded the Agent limit of 32 model steps" }
-    });
-    expect(result.toolCalls).toHaveLength(32);
+    expect(stream).toHaveBeenCalledTimes(maxRounds + 1);
+    expect(result).toMatchObject({ status: "completed", stopReason: "max_tool_rounds" });
+    expect(result.toolCalls).toHaveLength(maxRounds);
   });
 });
 

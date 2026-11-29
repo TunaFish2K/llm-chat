@@ -1533,7 +1533,7 @@ export class Store {
         generation: {},
         tools: { defaultEnabled: true, overrides: {}, directOverrides: {}, approvalOverrides: {} },
         enabledSkillIds: [DEFAULT_COMMAND_SKILL_ID, DEFAULT_APP_OPERATOR_SKILL_ID],
-        maxToolRounds: 32,
+        maxToolRounds: 64,
         maxBackgroundTasks: 2,
         taskLogLimitBytes: 64 * 1024 * 1024
       };

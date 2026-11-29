@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  agentExecutionConfigSchema,
   apiErrorSchema,
   appSettingsSchema,
   balanceConfigSchema,
@@ -9,6 +10,7 @@ import {
   connectionInputPatchSchema,
   contextPolicySchema,
   conversationInputSchema,
+  executionEnvironmentSchema,
   forkConversationSchema,
   generationSettingsSchema,
   generationStatusSchema,
@@ -43,6 +45,12 @@ describe("contract schemas", () => {
     });
     expect(toolPolicySchema.parse({ directOverrides: { search_web: false } }).directOverrides)
       .toEqual({ search_web: false });
+    expect(executionEnvironmentSchema.parse({ type: "host" })).toEqual({ type: "host" });
+    expect(executionEnvironmentSchema.parse({ type: "host", sandbox: false })).toEqual({ type: "host", sandbox: false });
+    expect(executionEnvironmentSchema.parse({ type: "host", sandbox: true })).toEqual({ type: "host", sandbox: true });
+    expect(agentExecutionConfigSchema.parse({
+      modelId: null, contextPolicy: "trim", reasoningEffort: "none", tools: {}
+    }).maxToolRounds).toBe(64);
   });
 
   it("accepts every public enum member and rejects unknown values", () => {

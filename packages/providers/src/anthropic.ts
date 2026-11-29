@@ -56,17 +56,21 @@ export class AnthropicAdapter implements ProviderAdapter {
         message: toAnthropicMessage(message, request.connection.id)
       }))
     );
+    const systemText = [request.systemPrompt, request.postHistoryInstructions].filter(Boolean).join("\n\n");
     const body: Record<string, unknown> = {
       model: request.modelKey,
-      system: [request.systemPrompt, request.postHistoryInstructions].filter(Boolean).join("\n\n") || undefined,
+      system: systemText
+        ? [{ type: "text", text: systemText, cache_control: { type: "ephemeral" } }]
+        : undefined,
       max_tokens: common.maxOutputTokens,
       stream: true
     };
     if (request.tools?.length) {
-      body.tools = request.tools.map((tool) => ({
+      body.tools = request.tools.map((tool, index, list) => ({
         name: tool.name,
         description: tool.description,
-        input_schema: tool.inputSchema
+        input_schema: tool.inputSchema,
+        ...(index === list.length - 1 ? { cache_control: { type: "ephemeral" } } : {})
       }));
     }
     const head = hash(JSON.stringify({ system: body.system, tools: body.tools }));
@@ -75,7 +79,7 @@ export class AnthropicAdapter implements ProviderAdapter {
       mapped.map((entry) => entry.message),
       (index) => mapped[index]!.keepThinking ? "keep" : "check"
     );
-    body.messages = sent.messages;
+    body.messages = withAnthropicMessageCacheBreakpoint(sent.messages);
     if (common.temperature !== undefined) body.temperature = common.temperature;
     if (common.topP !== undefined) body.top_p = common.topP;
     if (common.stopSequences.length) body.stop_sequences = common.stopSequences;
@@ -124,7 +128,7 @@ export class AnthropicAdapter implements ProviderAdapter {
       if (index === undefined) throw error;
       // A prefix change the fingerprints could not predict; retry once without the rejected thinking.
       sent = bindThinking(head, sent.messages, (position) => position < index ? "keep" : "drop");
-      body.messages = sent.messages;
+      body.messages = withAnthropicMessageCacheBreakpoint(sent.messages);
       response = await send();
     }
 
@@ -222,6 +226,31 @@ function blockEvent(index: number, block: AnthropicBlock, complete: boolean): Pr
 function isThinking(block: unknown): block is Record<string, unknown> {
   const type = (block as Record<string, unknown> | null)?.type;
   return type === "thinking" || type === "redacted_thinking";
+}
+
+function withAnthropicMessageCacheBreakpoint(messages: AnthropicMessage[]): AnthropicMessage[] {
+  if (messages.length < 2) return messages;
+  const targetIndex = messages.findLastIndex((message) => message.role === "user");
+  if (targetIndex < 0) return messages;
+  return messages.map((message, index) => {
+    if (index !== targetIndex) return message;
+    if (typeof message.content === "string") {
+      if (!message.content) return message;
+      return {
+        ...message,
+        content: [{ type: "text", text: message.content, cache_control: { type: "ephemeral" } }]
+      };
+    }
+    if (Array.isArray(message.content) && message.content.length > 0) {
+      const blocks = message.content.map((block, blockIndex, list) =>
+        blockIndex === list.length - 1 && block && typeof block === "object"
+          ? { ...(block as Record<string, unknown>), cache_control: { type: "ephemeral" } }
+          : block
+      );
+      return { ...message, content: blocks };
+    }
+    return message;
+  });
 }
 
 function hash(value: string): string {

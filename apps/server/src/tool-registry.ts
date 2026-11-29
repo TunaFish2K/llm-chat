@@ -17,6 +17,39 @@ import type { ReadonlyShellManager } from "./readonly-shell";
 
 export const SEARCH_TOOLS_NAME = "search_tools";
 
+/**
+ * Secondary built-in tools kept out of the default direct schema list so core
+ * coding/file/web tools stay lean like a bare coding agent. Still authorized
+ * and instantly loadable via `search_tools`, or pinned via `directOverrides`.
+ */
+export const DEFAULT_LAZY_TOOLS = new Set<string>([
+  "background_start",
+  "background_list",
+  "background_status",
+  "background_read",
+  "background_wait",
+  "background_write",
+  "background_stop",
+  "eval_javascript",
+  "image_generate",
+  "recent_chats",
+  "conversation_search",
+  "memory_tool",
+  "workspace_publish_image",
+  "workspace_publish_file",
+  "browser_fetch"
+]);
+
+export function isToolDirect(
+  name: string,
+  policy: { overrides?: Record<string, boolean>; directOverrides?: Record<string, boolean> } | undefined
+): boolean {
+  const explicit = policy?.directOverrides?.[name];
+  if (explicit !== undefined) return explicit;
+  if (policy?.overrides?.[name] === true) return true;
+  return !DEFAULT_LAZY_TOOLS.has(name);
+}
+
 export interface ToolSearchSummary {
   name: string;
   label: string;
@@ -203,6 +236,30 @@ function searchInput(input: Record<string, unknown>): { query: string; limit: nu
   return { query, limit: Number(limit) };
 }
 
+const TOOL_SEARCH_SYNONYMS: ReadonlyArray<readonly string[]> = [
+  ["background", "task", "daemon", "pty", "terminal", "long", "async", "后台", "后台任务", "终端", "长任务"],
+  ["image", "draw", "paint", "picture", "photo", "generate", "edit", "图片", "画图", "生图", "绘图", "修图"],
+  ["memory", "remember", "preference", "记忆", "长期记忆", "记住"],
+  ["conversation", "chat", "history", "recent", "对话", "会话", "历史", "最近"],
+  ["publish", "export", "download", "share", "attachment", "发布", "导出", "下载", "分享", "附件"],
+  ["browser", "firefox", "render", "webpage", "浏览器", "网页", "渲染"],
+  ["javascript", "eval", "calc", "calculate", "math", "计算", "表达式"],
+  ["skill", "guide", "workflow", "技能", "说明", "流程"],
+  ["agent", "model", "connection", "mcp", "plugin", "settings", "设置", "模型", "连接", "插件"]
+];
+
+function expandSynonymTerms(terms: string[]): string[][] {
+  return terms.map((term) => {
+    const group = new Set([term]);
+    for (const synonyms of TOOL_SEARCH_SYNONYMS) {
+      if (synonyms.some((word) => word === term || (term.length >= 2 && (word.includes(term) || term.includes(word))))) {
+        for (const word of synonyms) group.add(word);
+      }
+    }
+    return [...group];
+  });
+}
+
 function scoreTool(tool: ServerTool, terms: string[]): number {
   if (!terms.length) return 0;
   const fields = [
@@ -212,20 +269,26 @@ function scoreTool(tool: ServerTool, terms: string[]): number {
     ...schemaPropertyNames(tool.definition.inputSchema).map((value) => ({ value, weight: 5 })),
     { value: tool.definition.description, weight: 2 }
   ].map((field) => ({ ...field, normalized: normalizeSearchText(field.value), tokens: normalizedTerms(field.value) }));
+  const expanded = expandSynonymTerms(terms);
   let total = 0;
-  for (const term of terms) {
+  for (let index = 0; index < terms.length; index += 1) {
+    const primary = terms[index]!;
+    const candidates = expanded[index]!;
     let best = 0;
-    for (const field of fields) {
-      const match = field.normalized === term
-        ? 400
-        : field.tokens.includes(term)
-          ? 200
-          : field.tokens.some((token) => token.startsWith(term))
-            ? 100
-            : field.tokens.some((token) => token.includes(term))
-              ? 40
-              : field.normalized.includes(term) ? 10 : 0;
-      best = Math.max(best, match * field.weight);
+    for (const candidate of candidates) {
+      const factor = candidate === primary ? 1 : 0.65;
+      for (const field of fields) {
+        const match = field.normalized === candidate
+          ? 400
+          : field.tokens.includes(candidate)
+            ? 200
+            : field.tokens.some((token) => token.startsWith(candidate))
+              ? 100
+              : field.tokens.some((token) => token.includes(candidate))
+                ? 40
+                : field.normalized.includes(candidate) ? 10 : 0;
+        best = Math.max(best, Math.round(match * field.weight * factor));
+      }
     }
     if (!best) return 0;
     total += best;

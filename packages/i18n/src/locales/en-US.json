@@ -1478,6 +1478,8 @@
   "error.reasoning_efforts_unknown": "Model {{model}} does not support reasoning effort {{effort}}. Choose Default, or enter native levels in the model settings.",
   "environment.title": "Execution environment",
   "environment.host": "Host",
+  "environment.host_sandbox": "Enable sandbox",
+  "environment.host_sandbox_hint": "When enabled, exposes the Linux Bubblewrap read-only sandbox shell (no network, read-only /workspace). When disabled, removes the read-only sandbox and runs workspace_shell directly in the host shell with full host environment variables (HOME, PATH, git/ssh, proxies, toolchains); workspace path boundaries and approval rules remain unchanged.",
   "environment.container": "Container",
   "environment.engine": "Container engine",
   "environment.image": "Image",

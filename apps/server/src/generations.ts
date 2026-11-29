@@ -17,8 +17,23 @@ import { buildContext, ContextError, type ContextRequestOptions, type BuiltConte
 import type { Store } from "./database";
 import type { GenerationRecord } from "./generation-types";
 import { StoreError } from "./errors";
-import { createSearchToolsTool, SEARCH_TOOLS_NAME } from "./tool-registry";
+import { createSearchToolsTool, isToolDirect, SEARCH_TOOLS_NAME } from "./tool-registry";
 import { buildServerTools, MAX_TOOL_OUTPUT, persistLargeToolOutput, toolSystemPrompt, truncateShellToolOutput, type ServerTool } from "./tools";
+
+const CONCURRENCY_SAFE_READONLY_TOOLS = new Set<string>([
+  "workspace_read_file",
+  "workspace_list",
+  "workspace_glob",
+  "workspace_grep",
+  "workspace_shell_readonly",
+  "fetch_url",
+  "search_web",
+  "get_time_info",
+  "recent_chats",
+  "conversation_search"
+]);
+const MAX_PARALLEL_READONLY_TOOLS = 6;
+const MAX_CONSECUTIVE_FAILED_STEPS = 6;
 import type { PreparedImage, PreparedImages } from "./vision";
 import { providerRequestContext } from "./provider-context";
 import type { ImageService } from "./images";
@@ -59,7 +74,7 @@ export interface GenerationRunnerDependencies {
   memoryPrompt: (store: Store) => string;
   runtimePrompt: (store: Store, record: GenerationRecord) => string;
   stream: (protocol: ProviderProtocol, request: GenerateRequest) => AsyncIterable<ProviderEvent>;
-  persistToolOutput: (store: Store, callId: string, output: string) => Promise<string>;
+  persistToolOutput: (store: Store, callId: string, output: string, conversationId?: string) => Promise<string>;
   imageService?: ImageService;
 }
 
@@ -238,9 +253,9 @@ export class GenerationRunner {
         : [];
       job.controller.signal.throwIfAborted();
       const authorizedToolMap = new Map(authorizedTools.map((tool) => [tool.definition.name, tool]));
-      const lazyTools = authorizedTools.filter((tool) => (toolPolicy.directOverrides?.[tool.definition.name] ?? true) === false);
+      const lazyTools = authorizedTools.filter((tool) => !isToolDirect(tool.definition.name, toolPolicy));
       const exposedToolNames = new Set(authorizedTools
-        .filter((tool) => (toolPolicy.directOverrides?.[tool.definition.name] ?? true) !== false)
+        .filter((tool) => isToolDirect(tool.definition.name, toolPolicy))
         .map((tool) => tool.definition.name));
       const exposeAuthorized = (names: string[]) => {
         for (const name of names) if (authorizedToolMap.has(name)) exposedToolNames.add(name);
@@ -273,20 +288,21 @@ export class GenerationRunner {
       }
 
       const maxToolRounds = record.agentSnapshot.execution.maxToolRounds;
-      for (; maxToolRounds === null || stepIndex < maxToolRounds; stepIndex += 1) {
-        job.controller.signal.throwIfAborted();
-        if (stepIndex > 0 && this.store.hasPendingSteer(record.conversationId)) {
-          this.store.finishGeneration(generationId, "completed", { stopReason: "steered" });
-          this.emitStatus(generationId, "completed", "steered");
-          return;
-        }
-        const stepToolMap = exposedToolMap();
-        const tools = [...stepToolMap.values()].map((tool) => tool.definition);
+      let consecutiveFailedSteps = 0;
+      const runModelStep = async (
+        currentStepIndex: number,
+        stepTools: ReturnType<typeof exposedToolMap>,
+        extraSystemPrompt?: string
+      ) => {
+        const tools = [...stepTools.values()].map((tool) => tool.definition);
         const preparedImages = await this.dependencies.prepareImages(this.store, record, model, job.controller.signal,
           (analysis) => this.emit(generationId, { type: "vision-analysis", generationId, analysis }), preparedImageCache);
         job.controller.signal.throwIfAborted();
         const context = await this.dependencies.buildContext(this.store, record, model, connection, job.controller.signal,
-          preparedImages, { tools, additionalSystemPrompt: [memoryPrompt, this.dependencies.runtimePrompt(this.store, record)].filter(Boolean).join("\n\n") });
+          preparedImages, {
+            tools,
+            additionalSystemPrompt: [memoryPrompt, this.dependencies.runtimePrompt(this.store, record), extraSystemPrompt].filter(Boolean).join("\n\n")
+          });
         job.controller.signal.throwIfAborted();
         this.store.setGenerationContext(generationId, context.metadata);
         let completed = false;
@@ -304,7 +320,7 @@ export class GenerationRunner {
           tools,
           settings: record.settings,
           capabilities: model.capabilities,
-          requestContext: providerRequestContext(record, `step-${stepIndex}`),
+          requestContext: providerRequestContext(record, `step-${currentStepIndex}`),
           signal: job.controller.signal
         };
         request.messages = prepareMessages(request);
@@ -312,7 +328,7 @@ export class GenerationRunner {
           job.controller.signal.throwIfAborted();
           if (event.type === "block") {
             if ((event.blockType === "text" || event.blockType === "refusal") && event.content.trim()) hasOutput = true;
-            const blockIndex = stepIndex * 1000 + event.index;
+            const blockIndex = currentStepIndex * 1000 + event.index;
             pendingBlocks.set(blockIndex, {
               type: event.blockType,
               content: event.content,
@@ -325,7 +341,7 @@ export class GenerationRunner {
               block: {
                 id: `${generationId}:${blockIndex}`,
                 index: blockIndex,
-                stepIndex,
+                stepIndex: currentStepIndex,
                 type: event.blockType,
                 content: event.content,
                 complete: event.complete
@@ -374,8 +390,20 @@ export class GenerationRunner {
         this.store.updateGenerationUsage(generationId, usage);
         if (providerContext !== undefined) {
           this.store.setProviderContext(generationId, providerContext);
-          this.store.setGenerationStepContext(generationId, stepIndex, providerContext);
+          this.store.setGenerationStepContext(generationId, currentStepIndex, providerContext);
         }
+        return { calls, stopReason };
+      };
+
+      for (; maxToolRounds === null || stepIndex < maxToolRounds; stepIndex += 1) {
+        job.controller.signal.throwIfAborted();
+        if (stepIndex > 0 && this.store.hasPendingSteer(record.conversationId)) {
+          this.store.finishGeneration(generationId, "completed", { stopReason: "steered" });
+          this.emitStatus(generationId, "completed", "steered");
+          return;
+        }
+        const stepToolMap = exposedToolMap();
+        const { calls, stopReason } = await runModelStep(stepIndex, stepToolMap);
         if (!calls.length) {
           job.controller.signal.throwIfAborted();
           this.store.finishGeneration(generationId, "completed", { stopReason });
@@ -384,21 +412,37 @@ export class GenerationRunner {
         }
 
         const persisted = [];
+        const preFailed = new Map<string, string>();
         for (const [index, call] of calls.entries()) {
           const definition = stepToolMap.get(call.name);
-          const args = parseToolArguments(call.arguments);
-          if (definition) validateToolArguments(definition, args);
-          const override = !definition || definition.containerAutoApproval || call.name === SEARCH_TOOLS_NAME
+          let args: Record<string, unknown> | null = null;
+          let argumentError: string | null = null;
+          let storedCall = call;
+          try {
+            args = parseToolArguments(call.arguments);
+            if (definition) validateToolArguments(definition, args);
+          } catch (error) {
+            argumentError = error instanceof Error ? error.message : String(error);
+            if (!args) {
+              storedCall = { ...call, arguments: JSON.stringify({ _invalid_arguments: call.arguments.slice(0, 1000) }) };
+            }
+          }
+          const override = argumentError || !definition || definition.containerAutoApproval || call.name === SEARCH_TOOLS_NAME
             ? "never"
             : toolPolicy.approvalOverrides[call.name] ?? "default";
-          const requiresApproval = override === "always"
-            || (override === "default" && await (definition?.requiresApproval(args) ?? false));
+          const requiresApproval = argumentError
+            ? false
+            : override === "always" || (override === "default" && await (definition?.requiresApproval(args ?? {}) ?? false));
           job.controller.signal.throwIfAborted();
-          let saved = this.store.upsertToolCall(generationId, call, stepIndex * 1000 + index, stepIndex, requiresApproval);
-          const formatted = await formatTool(definition?.formatArguments, args);
+          let saved = this.store.upsertToolCall(generationId, storedCall, stepIndex * 1000 + index, stepIndex, requiresApproval);
+          const formatted = args ? await formatTool(definition?.formatArguments, args) : undefined;
           job.controller.signal.throwIfAborted();
           saved = this.store.updateToolCall(saved.id, { presentation: { ...(formatted ? { arguments: formatted } : {}), ...(definition && (!definition.sourceKind || definition.sourceKind === "builtin") ? { builtin: { name: call.name, version: 1 as const } } : {}) } })!;
-          this.emit(generationId, { type: "tool-call", generationId, toolCall: saved });
+          if (argumentError) {
+            preFailed.set(saved.id, argumentError);
+          } else {
+            this.emit(generationId, { type: "tool-call", generationId, toolCall: saved });
+          }
           persisted.push(saved);
         }
         if (persisted.some((call) => call.approvalState === "pending")) {
@@ -406,7 +450,8 @@ export class GenerationRunner {
           this.waitForApproval(generationId);
           return;
         }
-        await this.executeTools(record, persisted, stepToolMap, exposeAuthorized, job.controller.signal);
+        const allFailed = await this.executeTools(record, persisted, stepToolMap, exposeAuthorized, job.controller.signal, preFailed, Boolean(searchTool), consecutiveFailedSteps);
+        consecutiveFailedSteps = allFailed ? consecutiveFailedSteps + 1 : 0;
         job.controller.signal.throwIfAborted();
         if (this.store.hasPendingSteer(record.conversationId)) {
           this.store.finishGeneration(generationId, "completed", { stopReason: "steered" });
@@ -414,7 +459,16 @@ export class GenerationRunner {
           return;
         }
       }
-      throw new Error(`Tool execution exceeded the Agent limit of ${maxToolRounds} model steps`);
+      // Graceful final wrap-up when the step budget is reached instead of failing the turn.
+      await runModelStep(
+        stepIndex,
+        new Map(),
+        `<step_budget_reached>You have reached the maximum tool step budget (${maxToolRounds}). Tools are now disabled for this turn. Concisely summarize what you completed, verified results, and any remaining work or next steps for the user.</step_budget_reached>`
+      );
+      job.controller.signal.throwIfAborted();
+      this.store.finishGeneration(generationId, "completed", { stopReason: "max_tool_rounds" });
+      this.emitStatus(generationId, "completed", "max_tool_rounds");
+      return;
     } catch (error) {
       if (job.detached) return;
       flush();
@@ -438,10 +492,21 @@ export class GenerationRunner {
     calls: ReturnType<Store["listToolCalls"]>,
     toolMap: Map<string, ServerTool>,
     exposeAuthorized: (names: string[]) => void,
-    signal: AbortSignal
-  ): Promise<void> {
+    signal: AbortSignal,
+    preFailed: Map<string, string> = new Map(),
+    hasSearchTool = false,
+    consecutiveFailedSteps = 0
+  ): Promise<boolean> {
     const generationId = record.id;
-    for (const call of calls) {
+    let failedCount = 0;
+
+    const isParallelSafe = (call: ReturnType<Store["listToolCalls"]>[number]): boolean => {
+      if (call.approvalState === "denied" || preFailed.has(call.id)) return false;
+      const tool = toolMap.get(call.name);
+      return Boolean(tool && !tool.activatesTools && CONCURRENCY_SAFE_READONLY_TOOLS.has(call.name));
+    };
+
+    const runOne = async (call: ReturnType<Store["listToolCalls"]>[number]): Promise<void> => {
       signal.throwIfAborted();
       if (call.approvalState === "denied") {
         const updated = this.store.updateToolCall(call.id, {
@@ -449,42 +514,71 @@ export class GenerationRunner {
           completedAt: Date.now()
         })!;
         this.emit(generationId, { type: "tool-call", generationId, toolCall: updated });
-        continue;
+        return;
+      }
+      const preError = preFailed.get(call.id);
+      if (preError) {
+        failedCount += 1;
+        const nudge = consecutiveFailedSteps + 1 >= MAX_CONSECUTIVE_FAILED_STEPS
+          ? " Multiple consecutive tool calls failed; pause, reconsider your approach, or report the blocker."
+          : "";
+        const failed = this.store.updateToolCall(call.id, {
+          approvalState: "failed",
+          error: preError,
+          output: JSON.stringify({ error: `${preError}${nudge}` }),
+          completedAt: Date.now()
+        })!;
+        this.emit(generationId, { type: "tool-call", generationId, toolCall: failed });
+        return;
       }
       const tool = toolMap.get(call.name);
       const running = this.store.updateToolCall(call.id, { approvalState: "running", startedAt: Date.now() })!;
       this.emit(generationId, { type: "tool-call", generationId, toolCall: running });
       try {
         if (!tool) throw new Error(`Tool ${call.name} is not available`);
-        const rawOutput = await tool.execute(parseToolArguments(call.arguments), signal, {
+        const parsedArgs = parseToolArguments(call.arguments);
+        const rawOutput = await tool.execute(parsedArgs, signal, {
           conversationId: record.conversationId, generationId, toolCallId: call.id, snapshot: record.agentSnapshot
         });
         signal.throwIfAborted();
         const output = await this.dependencies.persistToolOutput(
           this.store,
           call.id,
-          rawOutput
+          rawOutput,
+          record.conversationId
         );
         signal.throwIfAborted();
         const completed = this.store.updateToolCall(call.id, {
           approvalState: "completed", output, error: null, completedAt: Date.now()
         })!;
         this.emit(generationId, { type: "tool-call", generationId, toolCall: completed });
-        const formatted = await formatTool(tool.formatResult, { input: parseToolArguments(call.arguments), output, error: null });
+        const formatted = await formatTool(tool.formatResult, { input: parsedArgs, output, error: null });
         signal.throwIfAborted();
         if (formatted) {
           const presented = this.store.updateToolCall(call.id, { presentation: { ...call.presentation, result: formatted } })!;
           this.emit(generationId, { type: "tool-call", generationId, toolCall: presented });
         }
-        if (tool.activatesTools) exposeAuthorized(await tool.activatesTools(parseToolArguments(call.arguments)));
+        if (tool.activatesTools) exposeAuthorized(await tool.activatesTools(parsedArgs));
       } catch (error) {
         if (signal.aborted && !(error instanceof ShellError)) throw error;
         if (!this.jobs.has(generationId)) throw error;
+        failedCount += 1;
         const shown = describeNetworkError(error) ?? error;
         const message = shown instanceof Error ? shown.message : "Tool execution failed";
-        const rawError = JSON.stringify({ error: message, ...(error instanceof ShellError ? error.result : {}) });
-        const output = await this.dependencies.persistToolOutput(this.store, call.id, rawError).catch(() => JSON.stringify({
-          error: message.slice(0, MAX_TOOL_OUTPUT), ...(error instanceof ShellError ? {
+        const hint = !tool && hasSearchTool
+          ? "This tool is not currently loaded. Call search_tools to find and load authorized lazy tools."
+          : consecutiveFailedSteps + 1 >= MAX_CONSECUTIVE_FAILED_STEPS
+            ? "Multiple consecutive tool calls failed; reconsider your approach or report the blocker to the user."
+            : undefined;
+        const rawError = JSON.stringify({
+          error: message,
+          ...(hint ? { hint } : {}),
+          ...(error instanceof ShellError ? error.result : {})
+        });
+        const output = await this.dependencies.persistToolOutput(this.store, call.id, rawError, record.conversationId).catch(() => JSON.stringify({
+          error: message.slice(0, MAX_TOOL_OUTPUT),
+          ...(hint ? { hint } : {}),
+          ...(error instanceof ShellError ? {
             ...error.result, ...truncateShellToolOutput(error.result.stdout, error.result.stderr, MAX_TOOL_OUTPUT), truncated: true
           } : {})
         }));
@@ -498,14 +592,39 @@ export class GenerationRunner {
         })!;
         this.emit(generationId, { type: "tool-call", generationId, toolCall: failed });
         if (signal.aborted) throw error;
-        const formatted = await formatTool(tool?.formatResult, { input: parseToolArguments(call.arguments), output, error: message });
+        let parsedForFormat: Record<string, unknown> = {};
+        try { parsedForFormat = parseToolArguments(call.arguments); } catch { /* Invalid JSON arguments */ }
+        const formatted = await formatTool(tool?.formatResult, { input: parsedForFormat, output, error: message });
         if (!this.jobs.has(generationId) || signal.aborted) throw error;
         if (formatted) {
           const presented = this.store.updateToolCall(call.id, { presentation: { ...call.presentation, result: formatted } })!;
           this.emit(generationId, { type: "tool-call", generationId, toolCall: presented });
         }
       }
+    };
+
+    let cursor = 0;
+    while (cursor < calls.length) {
+      signal.throwIfAborted();
+      if (isParallelSafe(calls[cursor]!)) {
+        const batch: ReturnType<Store["listToolCalls"]> = [];
+        while (cursor < calls.length && isParallelSafe(calls[cursor]!)) {
+          batch.push(calls[cursor]!);
+          cursor += 1;
+        }
+        if (batch.length === 1) {
+          await runOne(batch[0]!);
+        } else {
+          for (let offset = 0; offset < batch.length; offset += MAX_PARALLEL_READONLY_TOOLS) {
+            await Promise.all(batch.slice(offset, offset + MAX_PARALLEL_READONLY_TOOLS).map(runOne));
+          }
+        }
+      } else {
+        await runOne(calls[cursor]!);
+        cursor += 1;
+      }
     }
+    return calls.length > 0 && failedCount === calls.length;
   }
 
   private fail(generationId: string, code: string, message: string, i18n?: LocalizedMessage): void {

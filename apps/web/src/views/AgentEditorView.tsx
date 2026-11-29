@@ -3,6 +3,7 @@ import { Presence } from "../lib/motion";
 import { ModelPicker } from "../components/ModelPicker";
 import { effectiveReasoningSelection } from "@llm-chat/contracts";
 import { EnvironmentSettings } from "../components/EnvironmentSettings";
+import { InfoHint } from "../components/InfoHint";
 import { ReasoningSelect } from "../components/ReasoningControl";
 import { toolLabel, toolDescription, toolError, skillName, skillDescription } from "../lib/catalog-i18n";
 import { useErrorState } from "../lib/error-display";
@@ -739,17 +740,26 @@ function ToolsTab({
           </tr>
         </thead>
         <tbody>
-          {catalog.filter(tool => agent.execution.environment?.type !== "container" || tool.name !== "workspace_shell_readonly").map((tool) => {
+          {catalog.filter(tool => {
+            const env = agent.execution.environment;
+            const hideReadonly = env?.type === "container" || (env?.type === "host" && env.sandbox === false);
+            return !hideReadonly || tool.name !== "workspace_shell_readonly";
+          }).map((tool) => {
             const enabled = tools.overrides[tool.name];
             const direct = tools.directOverrides?.[tool.name];
             const approval = tools.approvalOverrides[tool.name];
+            const runtimeErr = !tool.available ? toolError(tool) : undefined;
+            const hintText = tool.name === "browser_fetch"
+              ? t("AgentEditorView.disabled_by_default_enable_explicitly", { value1: (toolError(tool) ?? "") })
+              : tool.name === "workspace_shell_readonly"
+                ? t("AgentEditorView.read_only_no_network_no_approval_by_default", { value1: (!tool.available ? toolError(tool) ?? t("detail.runtime_unavailable") : "") })
+                : tool.description;
             return (
               <tr key={tool.name}>
                 <td>
-                  <div>{toolLabel(tool)}</div>
+                  <div>{hintText ? <InfoHint text={hintText}>{toolLabel(tool)}</InfoHint> : toolLabel(tool)}</div>
                   <div className="small muted mono">{tool.name}</div>
-                  {tool.name === "browser_fetch" ? <div className="small muted">{t("AgentEditorView.disabled_by_default_enable_explicitly", { value1: (toolError(tool) ?? "") })}</div> : null}
-                  {tool.name === "workspace_shell_readonly" ? <div className="small muted">{t("AgentEditorView.read_only_no_network_no_approval_by_default", { value1: (!tool.available ? toolError(tool) ?? t("detail.runtime_unavailable") : "") })}</div> : null}
+                  {runtimeErr ? <div className="small text-danger">{runtimeErr}</div> : null}
                 </td>
                 <td data-label={t("SettingsView.enable")}>
                   <PolicySelector

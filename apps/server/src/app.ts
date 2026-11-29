@@ -4,7 +4,7 @@ import { DEFAULT_AGENT_SYSTEM_PROMPT } from "./generation-policy";
 import { registerCommandReceipts } from "./command-receipts";
 import { Readable } from "node:stream";
 import { FileUploads, registerFileUploadRoutes, UploadError } from "./file-uploads";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { ContainerResources } from "./container-resources";
 import { registerContainerResourceRoutes } from "./container-resource-routes";
 import { errorI18n, withMessage } from "@llm-chat/i18n";
@@ -12,7 +12,6 @@ import { ConversationService } from "./conversations";
 import { activeGenerationNotifications, publishGenerationState } from "./generation-notifications";
 import { assertImageConfiguration } from "./image-configuration";
 import { recoverInterruptedWork } from "./runtime/startup-recovery";
-import { existsSync } from "node:fs";
 import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders } from "node:http";
 import { isIP } from "node:net";
 import { dirname, parse as parsePath, resolve } from "node:path";
@@ -237,8 +236,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     buildTools: (_currentStore, record) => registry.tools(record),
     prepareImages: (_currentStore, record, model, signal, onAnalysis, reuse) =>
       visionService.prepare(record, model, signal, onAnalysis, reuse),
-    runtimePrompt: (_currentStore, record) => taskManager.runtimePrompt(record.conversationId) + (record.agentSnapshot.execution.environment?.type === "container"
-      ? "\n<execution_environment>Commands run in a persistent container. The selected project is mounted at /workdir and conversation attachments at /attachments. Use workspace_shell for commands; workspace_shell_readonly is not offered here. sudo installs system packages inside the container. Networking, including localhost and TUN routing, is shared with the host. Container commands and workspace tools do not require approval.</execution_environment>" : ""),
+    runtimePrompt: (_currentStore, record) => buildRuntimePrompt(record, taskManager.runtimePrompt(record.conversationId)),
     imageService
   });
   const queue = new MessageQueue(store, runner, imageService, eventHub, (conversationId, assets) => {
@@ -1639,6 +1637,57 @@ async function registerWeb(app: FastifyInstance, root: string): Promise<void> {
     }
     return reply.header("cache-control", "no-cache").sendFile("index.html");
   });
+}
+
+function detectGitBranch(workspacePath: string | null): string | null {
+  if (!workspacePath) return null;
+  try {
+    const dotGit = resolve(workspacePath, ".git");
+    if (!existsSync(dotGit)) return null;
+    let gitDir = dotGit;
+    if (statSync(dotGit).isFile()) {
+      const pointer = readFileSync(dotGit, "utf8").trim();
+      const match = /^gitdir:\s*(.+)$/i.exec(pointer);
+      if (!match?.[1]) return null;
+      gitDir = resolve(workspacePath, match[1].trim());
+    }
+    const headPath = resolve(gitDir, "HEAD");
+    if (!existsSync(headPath)) return null;
+    const head = readFileSync(headPath, "utf8").trim();
+    const ref = /^ref:\s*refs\/heads\/(.+)$/.exec(head);
+    if (ref?.[1]) return ref[1];
+    return head.slice(0, 12) || null;
+  } catch {
+    return null;
+  }
+}
+
+function buildRuntimePrompt(
+  record: import("./generation-types").GenerationRecord,
+  taskPrompt: string
+): string {
+  const env = record.agentSnapshot.execution.environment;
+  const now = new Date();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const dateStr = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: zone }).format(now);
+  const workspacePath = record.agentSnapshot.workspacePath;
+  const branch = detectGitBranch(workspacePath);
+  const contextLines = [
+    `Date: ${dateStr} (${zone})`,
+    `OS: ${process.platform} (${process.arch})`,
+    ...(workspacePath ? [`Workspace: ${workspacePath}`] : ["Workspace: none selected"]),
+    ...(branch ? [`Git branch: ${branch}`] : [])
+  ];
+  const envBlock = env?.type === "container"
+    ? "<execution_environment>Commands run in a persistent container. The selected project is mounted at /workdir and conversation attachments at /attachments. Use workspace_shell for commands; workspace_shell_readonly is not offered here. sudo installs system packages inside the container. Networking, including localhost and TUN routing, is shared with the host. Container commands and workspace tools do not require approval.</execution_environment>"
+    : env?.type === "host" && env.sandbox === false
+      ? "<execution_environment>Host direct mode (sandbox disabled). workspace_shell runs directly in the host shell with full host environment (HOME, PATH, git/ssh, toolchains, proxies). workspace_shell_readonly is disabled. Workspace path containment and tool approval rules remain active.</execution_environment>"
+      : "<execution_environment>Host sandboxed mode. Prefer file tools or workspace_shell_readonly (Linux bwrap, read-only /workspace, no network) for read-only inspection; use workspace_shell when writes, network, or host env are needed.</execution_environment>";
+  return [
+    taskPrompt.trim(),
+    `<runtime_context>\n${contextLines.join("\n")}\n</runtime_context>`,
+    envBlock
+  ].filter(Boolean).join("\n");
 }
 
 function unsupportedMediaTypeError(): Error & { code: string; statusCode: number } {

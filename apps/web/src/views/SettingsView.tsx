@@ -1065,6 +1065,7 @@ function PluginConfigModal({
       {plugin.manifest.secretFields.length > 0 ? (
         <Field
           label={t("SettingsView.secret_fields")}
+          inlineHint={plugin.configuredSecretFields.length > 0}
           hint={
             plugin.configuredSecretFields.length > 0
               ? t("SettingsView.configured_leave_blank_to_keep_existing_values", { value1: (plugin.configuredSecretFields.join(", ")) })
@@ -1309,6 +1310,7 @@ function McpEditor({
         <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />{t("SettingsView.enable")}</label>
       <Field
         label={t("SettingsView.headers_2")}
+        inlineHint
         hint={
           server && server.headerNames.length > 0
             ? t("SettingsView.currently_configured_leave_blank_to_keep_existing_values", { value1: (server.headerNames.join(", ")) })

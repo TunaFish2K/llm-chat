@@ -705,7 +705,10 @@ export interface AgentSearchSecretDto {
 }
 
 export const executionEnvironmentSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("host") }),
+  z.object({
+    type: z.literal("host"),
+    sandbox: z.boolean().optional()
+  }),
   z.object({
     type: z.literal("container"),
     engine: z.enum(["docker", "podman"]),
@@ -735,7 +738,7 @@ export const agentExecutionConfigSchema = z.object({
   generation: generationOverridesSchema.default({}),
   tools: toolPolicySchema,
   enabledSkillIds: z.array(z.string().min(1).max(200)).max(500).default([]),
-  maxToolRounds: z.number().int().positive().max(10_000).nullable().default(32),
+  maxToolRounds: z.number().int().positive().max(10_000).nullable().default(64),
   maxBackgroundTasks: z.number().int().nonnegative().max(1_000).nullable().default(2),
   taskLogLimitBytes: z.number().int().positive().max(10 * 1024 * 1024 * 1024).nullable().default(64 * 1024 * 1024)
 });

@@ -532,6 +532,7 @@ function ConnectionEditor({ connection, onClose }: { connection: ConnectionDto |
       </Field>
       <Field
         label="API Key"
+        inlineHint={Boolean(connection?.hasApiKey)}
         hint={connection?.hasApiKey ? t("ConnectionsView.configured_leave_blank_to_keep_the_existing_value") : providerId === "custom" ? t("ConnectionsView.optional") : t("ConnectionsView.preset_providers_require_an_api_key")}
         htmlFor="conn-api-key"
       >
@@ -546,6 +547,7 @@ function ConnectionEditor({ connection, onClose }: { connection: ConnectionDto |
       </Field>
       <Field
         label={t("ConnectionsView.secret_headers_2")}
+        inlineHint
         hint={
           connection && connection.secretHeaderNames.length > 0
             ? t("ConnectionsView.currently_configured_a_matching_header_name_replaces_its_value_leave", { value1: (connection.secretHeaderNames.join(", ")) })
@@ -811,7 +813,7 @@ function ModelEditor({ model, onClose, initialConnectionId }: { model: ModelDto 
         <textarea className="textarea" aria-label={t("reasoning.native_values")} value={reasoningValues}
           onChange={event => setReasoningValues(event.target.value)} rows={4} />
       </Field> : <p className="small muted">{(model?.connectionId === connectionId && model.modelKey === modelKey.trim() ? model.detectedReasoningEfforts?.join(" / ") : null) || "—"}</p>}
-      <Field label={t("ConnectionsView.model_protocol")} hint={t("ConnectionsView.effective_model_protocol", { protocol: effectiveProtocol ?? "—" })}>
+      <Field label={t("ConnectionsView.model_protocol")} inlineHint hint={t("ConnectionsView.effective_model_protocol", { protocol: effectiveProtocol ?? "—" })}>
         <select className="select" aria-label={t("ConnectionsView.model_protocol")} value={protocol ?? ""}
           onChange={(event) => setProtocol((event.target.value || null) as ProviderProtocol | null)}>
           <option value="">{t("ConnectionsView.automatic_protocol")}</option>

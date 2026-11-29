@@ -46,20 +46,23 @@ function compileLegacyPrompt(
   });
   const beforeLore = lore.filter((entry) => (entry.position ?? "before_char") === "before_char").map((entry) => render(entry.content));
   const afterLore = lore.filter((entry) => entry.position === "after_char").map((entry) => render(entry.content));
+  const hasPersonaDetails = Boolean(card.description.trim() || card.personality.trim() || card.scenario.trim());
+  const hasUserDetails = Boolean(snapshot.userProfile.description?.trim())
+    || (Boolean(snapshot.userProfile.displayName.trim()) && !["用户", "User"].includes(snapshot.userProfile.displayName.trim()));
   const sections = [
     systemBase,
     section("世界信息", beforeLore.join("\n\n")),
-    section("角色", [
+    hasPersonaDetails ? section("角色", [
       `名称：${render(card.name)}`,
       card.description ? `描述：${render(card.description)}` : "",
       card.personality ? `性格：${render(card.personality)}` : "",
       card.scenario ? `场景：${render(card.scenario)}` : ""
-    ].filter(Boolean).join("\n")),
+    ].filter(Boolean).join("\n")) : "",
     section("补充世界信息", afterLore.join("\n\n")),
-    section("用户", [
+    hasUserDetails ? section("用户", [
       `名称：${snapshot.userProfile.displayName}`,
       snapshot.userProfile.description ? `描述：${snapshot.userProfile.description}` : ""
-    ].filter(Boolean).join("\n"))
+    ].filter(Boolean).join("\n")) : ""
   ].filter(Boolean);
   const examples = parseExampleMessages(render(card.mes_example), card.name, snapshot.userProfile.displayName);
   if (!examples.length && card.mes_example.trim()) sections.push(section("对话示例", render(card.mes_example)));

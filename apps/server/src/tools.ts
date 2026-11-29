@@ -7,10 +7,10 @@ import type { ExecutionEnvironment } from "@llm-chat/contracts";
 import type { ReadonlyShellManager } from "./readonly-shell";
 import type { BrowserFetchManager } from "./browser-fetch";
 import { lookup } from "node:dns/promises";
-import { constants } from "node:fs";
-import { access, glob, mkdir, readFile, realpath, readdir, stat, writeFile } from "node:fs/promises";
+import { accessSync, constants as fsConstants } from "node:fs";
+import { access as accessAsync, glob, mkdir, readFile, realpath, readdir, stat, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { imageGenerationInputSchema, memoryInputSchema, type AgentSearchConfig, type ToolCatalogItemDto } from "@llm-chat/contracts";
 import { describeNetworkError, providerFetch, readBoundedBytes, type ProviderToolDefinition } from "@llm-chat/providers";
 import type { Store } from "./database";
@@ -21,9 +21,15 @@ import type { ImageGenerationManager } from "./image-generation";
 import { mcpManager } from "./mcp";
 import { ServiceSettings } from "./service-settings";
 
-export const MAX_TOOL_OUTPUT = 128 * 1024;
+export const MAX_TOOL_OUTPUT = 32 * 1024;
+const MAX_BACKGROUND_READ_BYTES = 128 * 1024;
 const MAX_FETCH_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_READ_BYTES = 40 * 1024;
+const DEFAULT_READ_LINES = 400;
+const MAX_READ_LINES = 2000;
+const DEFAULT_LIST_LIMIT = 500;
+const IGNORED_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", "target", "__pycache__", ".venv"]);
 
 type JsonObject = Record<string, unknown>;
 
@@ -74,6 +80,7 @@ export async function buildServerTools(
     ? dependencies.workspacePath ?? null
     : resolve(store.dataDir, "workspace");
   const container = dependencies.environment?.type === "container" ? dependencies.environment : null;
+  const hostUnsandboxed = dependencies.environment?.type === "host" && dependencies.environment.sandbox === false;
   const skills = resolve(store.dataDir, "skills");
   const attachments = dependencies.attachmentWorkspacePath ?? null;
   await Promise.all([
@@ -193,33 +200,43 @@ export async function buildServerTools(
       id: integerProperty("Memory id for edit or delete"),
       content: stringProperty("Memory text for create or edit")
     }, (input) => input.action === "delete", async (input) => memoryAction(store, input)),
-    tool("workspace_list", "列出文件", "workspace", "List files and directories using paths relative to the conversation workspace root. Use . for the root; returned paths can be used directly by workspace file tools and shell commands.", {
+    tool("workspace_list", "列出文件", "workspace", "List files and directories relative to the conversation workspace root (directories end with /). Use . for the root. Recursive listings skip common build/dependency directories (.git, node_modules, dist, etc.) by default.", {
       ...workspaceProperty,
       path: workspacePathProperty("Directory to list"),
-      recursive: booleanProperty("List recursively")
-    }, false, async (input) => listWorkspace(rootFor(input), optionalString(input, "path") ?? ".", Boolean(input.recursive)), Boolean(workspace || attachments)),
-    tool("workspace_read_file", "读取文件", "workspace", "Read a UTF-8 text file using a path relative to the conversation workspace root (maximum 8 MiB). The returned path is also workspace-relative.", {
-      ...workspaceProperty, path: workspacePathProperty("File to read")
-    }, false, async (input) => readWorkspaceFile(rootFor(input), requiredString(input, "path")), Boolean(workspace || attachments)),
+      recursive: booleanProperty("List recursively"),
+      max_depth: integerProperty("Maximum depth when recursive=true, 1 to 10; defaults to 3"),
+      include_ignored: booleanProperty("Include ignored directories (.git, node_modules, dist, etc.) when recursive=true; defaults to false")
+    }, false, async (input) => listWorkspace(rootFor(input), optionalString(input, "path") ?? ".", Boolean(input.recursive), optionalInteger(input, "max_depth", 3, 1, 10), Boolean(input.include_ignored)), Boolean(workspace || attachments)),
+    tool("workspace_read_file", "读取文件", "workspace", "Read a UTF-8 text file relative to the conversation workspace root with line numbers (1-based). Supports offset and limit for paginating large files (defaults to 400 lines / 40 KiB per call).", {
+      ...workspaceProperty,
+      path: workspacePathProperty("File to read"),
+      offset: integerProperty("1-based starting line number; defaults to 1"),
+      limit: integerProperty("Maximum number of lines to read, 1 to 2000; defaults to 400")
+    }, false, async (input) => readWorkspaceFile(rootFor(input), requiredString(input, "path"), optionalInteger(input, "offset", 1, 1, Number.MAX_SAFE_INTEGER), optionalInteger(input, "limit", DEFAULT_READ_LINES, 1, MAX_READ_LINES)), Boolean(workspace || attachments)),
     tool("workspace_write_file", "写入文件", "workspace", "Write a UTF-8 text file using a path relative to the conversation workspace root. The returned path is also workspace-relative.", {
       ...workspaceProperty, path: workspacePathProperty("File to write"),
       text: stringProperty("Complete UTF-8 file content"),
       overwrite: booleanProperty("Whether an existing file may be replaced; defaults to true")
     }, true, async (input) => writeWorkspaceFile(rootFor(input), requiredString(input, "path"), requiredString(input, "text"), input.overwrite !== false), Boolean(workspace || attachments)),
-    tool("workspace_edit_file", "编辑文件", "workspace", "Replace exact text in a UTF-8 file using a path relative to the conversation workspace root. The returned path is also workspace-relative.", {
+    tool("workspace_edit_file", "编辑文件", "workspace", "Replace text in a UTF-8 file relative to the conversation workspace root and return a unified diff. Matches exact text first, with safe EOL and trailing-whitespace fallbacks when unique.", {
       ...workspaceProperty, path: workspacePathProperty("File to edit"),
-      old_text: stringProperty("Exact text to replace"),
+      old_text: stringProperty("Text to replace (without line-number prefixes)"),
       new_text: stringProperty("Replacement text"),
       replace_all: booleanProperty("Replace every occurrence; defaults to false")
     }, true, async (input) => editWorkspaceFile(rootFor(input), input), Boolean(workspace || attachments)),
     tool("workspace_glob", "查找文件", "workspace", "Find workspace-relative paths with a glob pattern such as **/*.ts. Returned paths can be used directly by workspace file tools and shell commands.", {
       ...workspaceProperty, pattern: stringProperty("Glob pattern relative to the selected workspace root; use . for the root. Legacy /workspace/... patterns are accepted.")
     }, false, async (input) => globWorkspace(rootFor(input), requiredString(input, "pattern")), Boolean(workspace || attachments)),
-    tool("workspace_grep", "搜索文件", "workspace", "Search UTF-8 workspace files for plain text or a regular expression. Match paths are relative to the conversation workspace root and can be used directly by file tools and shell commands.", {
-      ...workspaceProperty, query: stringProperty("Text or regular expression"),
+    tool("workspace_grep", "搜索文件", "workspace", "Fast text/regex search across UTF-8 workspace files (ripgrep-backed when available; skips binary files, .git, and node_modules). Returns compact path:line matches or matching file paths.", {
+      ...workspaceProperty,
+      query: stringProperty("Text or regular expression"),
       pattern: stringProperty("File glob relative to the conversation workspace root; defaults to **/* (all files). Legacy /workspace/... patterns are accepted."),
-      regex: booleanProperty("Treat query as a JavaScript regular expression")
-    }, false, async (input) => grepWorkspace(rootFor(input), input), Boolean(workspace || attachments)),
+      regex: booleanProperty("Treat query as a regular expression; defaults to false"),
+      case_sensitive: booleanProperty("Case-sensitive search; defaults to false"),
+      context_lines: integerProperty("Context lines before and after each match, 0 to 10; defaults to 0"),
+      files_only: booleanProperty("Return only matching file paths; defaults to false"),
+      limit: integerProperty("Maximum match lines or files, 1 to 500; defaults to 100")
+    }, false, async (input, signal) => grepWorkspace(rootFor(input), input, signal), Boolean(workspace || attachments)),
     {
       ...tool("workspace_shell_readonly", "只读命令", "workspace", "Prefer this tool for local file reading, searching and analysis with shell pipelines, loops, or installed Node/Python scripts. Runs in a Linux sandbox with NO network. The conversation project is read-only at /workspace and attachments at /attachments. Select workspace and use a relative cwd (default .). Only /tmp is writable (64 MiB, erased after each call); return results through stdout. Other host user files are unavailable. Writes to project files fail; never automatically retry them with workspace_shell.", {
         ...workspaceProperty,
@@ -238,19 +255,21 @@ export async function buildServerTools(
       ...(dependencies.readonlyShell?.errorI18n ? { errorI18n: dependencies.readonlyShell.errorI18n } : {}),
       error: dependencies.readonlyShell?.error ?? (!dependencies.readonlyShell ? "只读 Shell 运行时不可用" : null)
     },
-    tool("workspace_shell", "运行命令", "workspace", "Run a shell command in the conversation workspace with user approval by default. Prefer workspace_shell_readonly for local reading, searching and analysis. This tool runs without the read-only sandbox. Use workspace-relative paths and . for the workspace root.", {
+    tool("workspace_shell", "运行命令", "workspace", hostUnsandboxed
+      ? "Run a shell command directly on the host inside the selected workspace with the host's shell and environment (HOME, PATH, git/ssh, toolchains, proxies). Use workspace-relative paths and . for the workspace root. Foreground timeout up to 300s (default 60s)."
+      : "Run a shell command in the conversation workspace with user approval by default. Prefer workspace_shell_readonly for local reading, searching and analysis. This tool runs without the read-only sandbox. Use workspace-relative paths and . for the workspace root. Foreground timeout up to 300s (default 60s).", {
       ...workspaceProperty, command: stringProperty("Shell command; use paths relative to the conversation workspace root selected by workspace"),
       cwd: workspacePathProperty("Working directory for the command"),
-      timeout: integerProperty("Timeout in seconds, 1 to 120")
+      timeout: integerProperty("Timeout in seconds, 1 to 300; defaults to 60")
     }, true, async (input, signal) => {
-      if (!container) return runShell(rootFor(input), input, signal);
+      if (!container) return runShell(rootFor(input), input, signal, hostUnsandboxed);
       if (!dependencies.environments || !dependencies.conversationId) throw new Error("Container environment unavailable");
       const root = rootFor(input);
       const cwd = await workspacePath(root, optionalString(input, "cwd") ?? ".");
       const inside = input.workspace === "attachments" ? "/attachments" : "/workdir";
       return dependencies.environments.execute(dependencies.conversationId, container, workspace,
         requiredString(input, "command"), resolve(inside, relative(root, cwd)),
-        optionalInteger(input, "timeout", 30, 1, 120) * 1000, signal);
+        optionalInteger(input, "timeout", 60, 1, 300) * 1000, signal);
     }, Boolean(workspace || attachments)),
     tool("workspace_publish_image", "发布图片", "workspace", "Import an image from the conversation workspace into immutable llm-chat storage and return a permanent Markdown image link. The published image is also shown to you on your next step, so use this to look at any image you only know by path, such as an uploaded image attachment (workspace=\"attachments\", path from <attached_files>). Use this before showing a machine-local image to the user.", {
       ...workspaceProperty, path: workspacePathProperty("Image file to publish"),
@@ -301,6 +320,9 @@ export async function buildServerTools(
       if (entry.definition.name === "workspace_shell") entry.definition.description = "Run a command inside the conversation container without approval. The selected project is mounted at /workdir and attachments at /attachments. Host networking is shared, including localhost and TUN routing. Use this tool for reading, writing, installing dependencies with sudo, and running programs. Relative cwd defaults to the selected workspace root.";
       if (["fetch_url", "browser_fetch"].includes(entry.definition.name)) entry.definition.description = entry.definition.description.replace(/Public HTTP/g, "HTTP").replace(/public HTTP/g, "HTTP").replace(/public webpage/g, "webpage").replace(/Private.*?blocked\./g, "Localhost and private network addresses are allowed in this environment.");
     }
+    return tools.filter(entry => entry.definition.name !== "workspace_shell_readonly");
+  }
+  if (hostUnsandboxed) {
     return tools.filter(entry => entry.definition.name !== "workspace_shell_readonly");
   }
   return tools;
@@ -375,7 +397,7 @@ function backgroundTools(manager: TaskManager, rootFor: (input: JsonObject) => s
     }, false, async (input, _signal, context) => {
       const id = requiredString(input, "task_id");
       requireOwnedTask(manager, id, context);
-      return JSON.stringify(await manager.read(id, optionalInteger(input, "cursor", 0, 0, Number.MAX_SAFE_INTEGER), optionalInteger(input, "limit", MAX_TOOL_OUTPUT, 1, MAX_TOOL_OUTPUT)));
+      return JSON.stringify(await manager.read(id, optionalInteger(input, "cursor", 0, 0, Number.MAX_SAFE_INTEGER), optionalInteger(input, "limit", MAX_BACKGROUND_READ_BYTES, 1, MAX_BACKGROUND_READ_BYTES)));
     }),
     tool("background_wait", "等待后台输出", "background", "Wait until output settles, task state changes, or timeout expires. Cancelling this call does not stop the task.", {
       task_id: stringProperty("Background task id"), cursor: integerProperty("Last returned cursor"),
@@ -431,6 +453,16 @@ export function toolSystemPrompt(store: Store): string {
   return `<memories>\n${memories.map((item) => `  <memory id="${item.id}">${escapeXml(item.content)}</memory>`).join("\n")}\n</memories>`;
 }
 
+function clipHeadTail(value: string, budget: number): string {
+  if (value.length <= budget) return value;
+  const marker = `\n... [truncated ${value.length - budget} characters] ...\n`;
+  const contentBudget = Math.max(0, budget - marker.length);
+  if (contentBudget < 64) return value.slice(-budget);
+  const head = Math.floor(contentBudget * 0.25);
+  const tail = contentBudget - head;
+  return `${value.slice(0, head)}${marker}${value.slice(-tail)}`;
+}
+
 export function truncateShellToolOutput(
   stdout: string,
   stderr: string,
@@ -451,18 +483,29 @@ export function truncateShellToolOutput(
     stderrBudget = budget - half;
   }
   return {
-    stdout: stdout.length > stdoutBudget ? stdout.slice(-stdoutBudget) : stdout,
-    stderr: stderr.length > stderrBudget ? stderr.slice(-stderrBudget) : stderr
+    stdout: clipHeadTail(stdout, stdoutBudget),
+    stderr: clipHeadTail(stderr, stderrBudget)
   };
 }
 
-export async function persistLargeToolOutput(store: Store, callId: string, output: string): Promise<string> {
+export async function persistLargeToolOutput(
+  store: Store,
+  callId: string,
+  output: string,
+  conversationId?: string
+): Promise<string> {
   if (output.length <= MAX_TOOL_OUTPUT) return output;
-  const directory = resolve(store.dataDir, "tool_outputs");
-  await mkdir(directory, { recursive: true, mode: 0o700 });
   const safeName = callId.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const relativeAttachmentPath = `tool-outputs/${safeName}.txt`;
+  const directory = conversationId
+    ? resolve(store.dataDir, "attachment-workspaces", conversationId, "tool-outputs")
+    : resolve(store.dataDir, "tool_outputs");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = resolve(directory, `${safeName}.txt`);
   await writeFile(path, output, { mode: 0o600 });
+  const readHint = conversationId
+    ? `Full output saved to attachment workspace. Call workspace_read_file with workspace="attachments", path="${relativeAttachmentPath}", offset=1 to read it.`
+    : `Full output saved server-side at ${path}`;
   try {
     const result = JSON.parse(output);
     if (typeof result?.stdout === "string" && typeof result?.stderr === "string") {
@@ -472,13 +515,15 @@ export async function persistLargeToolOutput(store: Store, callId: string, outpu
         stdout: trimmed.stdout,
         stderr: trimmed.stderr,
         truncated: true,
-        fullOutputPath: path,
+        ...(conversationId ? { fullOutputWorkspace: "attachments", fullOutputPath: relativeAttachmentPath } : { fullOutputPath: path }),
+        fullOutputHint: readHint,
         originalCharacters: output.length
       });
     }
   } catch { /* Non-JSON tools retain their plain-text preview. */ }
-  const half = Math.floor(MAX_TOOL_OUTPUT / 2);
-  return `${output.slice(0, half)}\n\n[Output truncated: ${output.length} characters. Showing first ${half} and last ${half} characters. Full output saved server-side at ${path}]\n\n${output.slice(-half)}`;
+  const head = Math.floor(MAX_TOOL_OUTPUT * 0.25);
+  const tail = MAX_TOOL_OUTPUT - head;
+  return `${output.slice(0, head)}\n\n[Output truncated: ${output.length} characters. Showing first ${head} and last ${tail} characters. ${readHint}]\n\n${output.slice(-tail)}`;
 }
 
 function tool(
@@ -739,21 +784,119 @@ function displayWorkspacePath(root: string, path: string): string {
   return value || ".";
 }
 
-async function listWorkspace(root: string, path: string, recursive: boolean): Promise<string> {
+async function listWorkspace(
+  root: string,
+  path: string,
+  recursive: boolean,
+  maxDepth = 3,
+  includeIgnored = false
+): Promise<string> {
   const target = await workspacePath(root, path);
-  const entries = await readdir(target, { withFileTypes: true, recursive });
-  return JSON.stringify(entries.slice(0, 1_000).map((entry) => ({
-    name: entry.name, type: entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other",
-    path: displayWorkspacePath(root, resolve(entry.parentPath, entry.name))
-  })));
+  const canonicalRoot = await realpath(root);
+  const lines: string[] = [];
+  let truncated = false;
+
+  const walk = async (directory: string, depth: number): Promise<void> => {
+    const raw = await readdir(directory, { withFileTypes: true });
+    const sorted = [...raw].sort((left, right) => {
+      const leftDir = left.isDirectory() ? 0 : 1;
+      const rightDir = right.isDirectory() ? 0 : 1;
+      return leftDir - rightDir || left.name.localeCompare(right.name, "en");
+    });
+    for (const entry of sorted) {
+      if (recursive && !includeIgnored && entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      if (lines.length >= DEFAULT_LIST_LIMIT) {
+        truncated = true;
+        return;
+      }
+      const fullPath = resolve(directory, entry.name);
+      const rel = displayWorkspacePath(root, fullPath);
+      if (entry.isDirectory()) {
+        lines.push(`${rel}/`);
+        if (recursive && depth < maxDepth) {
+          try {
+            const canonicalChild = await realpath(fullPath);
+            if (canonicalChild === canonicalRoot || canonicalChild.startsWith(`${canonicalRoot}${sep}`)) {
+              await walk(fullPath, depth + 1);
+            }
+          } catch { /* Skip unreadable or broken directory entries. */ }
+          if (truncated) return;
+        }
+      } else if (entry.isFile()) {
+        lines.push(rel);
+      } else {
+        lines.push(`${rel} (other)`);
+      }
+    }
+  };
+
+  await walk(target, 1);
+  if (!lines.length) return "(empty directory)";
+  if (truncated) {
+    lines.push(`[Truncated at ${DEFAULT_LIST_LIMIT} entries; narrow path or lower max_depth to inspect further]`);
+  }
+  return lines.join("\n");
 }
 
-async function readWorkspaceFile(root: string, path: string): Promise<string> {
+function isBinaryBuffer(buffer: Buffer): boolean {
+  const limit = Math.min(buffer.length, 8192);
+  for (let index = 0; index < limit; index += 1) {
+    if (buffer[index] === 0) return true;
+  }
+  return false;
+}
+
+async function readWorkspaceFile(
+  root: string,
+  path: string,
+  offset = 1,
+  limit = DEFAULT_READ_LINES
+): Promise<string> {
   const target = await workspacePath(root, path);
   const info = await stat(target);
   if (!info.isFile()) throw new Error("Path is not a file");
   if (info.size > MAX_FILE_BYTES) throw new Error("File is larger than 8 MiB");
-  return JSON.stringify({ path: displayWorkspacePath(root, target), text: await readFile(target, "utf8") });
+  const relPath = displayWorkspacePath(root, target);
+  const raw = await readFile(target);
+  if (isBinaryBuffer(raw)) {
+    throw new Error(`File appears to be binary (${info.size} bytes); use workspace_publish_image for images or shell tools to inspect binary files`);
+  }
+  if (raw.length === 0) return `[path: ${relPath} | empty file (0 lines)]`;
+  const text = raw.toString("utf8");
+  const allLines = text.split(/\r?\n/);
+  if (text.endsWith("\n") && allLines.length > 1 && allLines.at(-1) === "") allLines.pop();
+  const totalLines = allLines.length;
+  const startIndex = Math.max(0, offset - 1);
+  if (startIndex >= totalLines) {
+    return `[path: ${relPath} | offset ${offset} exceeds file length (${totalLines} lines)]`;
+  }
+  const outputLines: string[] = [];
+  let usedBytes = 0;
+  let byteLimited = false;
+  for (let index = startIndex; index < totalLines && outputLines.length < limit; index += 1) {
+    const lineNumber = index + 1;
+    let lineText = allLines[index] ?? "";
+    const formatted = `${lineNumber}| ${lineText}`;
+    const lineBytes = Buffer.byteLength(formatted) + 1;
+    if (outputLines.length > 0 && usedBytes + lineBytes > MAX_READ_BYTES) {
+      byteLimited = true;
+      break;
+    }
+    if (outputLines.length === 0 && lineBytes > MAX_READ_BYTES) {
+      const clipped = lineText.slice(0, Math.max(100, MAX_READ_BYTES - 64));
+      outputLines.push(`${lineNumber}| ${clipped}... [line truncated]`);
+      byteLimited = true;
+      break;
+    }
+    outputLines.push(formatted);
+    usedBytes += lineBytes;
+  }
+  const endLine = startIndex + outputLines.length;
+  const hasMore = endLine < totalLines;
+  const header = hasMore
+    ? `[path: ${relPath} | lines ${offset}-${endLine} of ${totalLines} | ${byteLimited ? "40 KiB limit reached" : "truncated"} — call workspace_read_file with offset=${endLine + 1} to continue]`
+    : `[path: ${relPath} | lines ${offset}-${endLine} of ${totalLines}]`;
+  return `${header}\n${outputLines.join("\n")}`;
 }
 
 async function safeWriteTarget(root: string, path: string): Promise<string> {
@@ -792,7 +935,7 @@ async function safeWriteTarget(root: string, path: string): Promise<string> {
 async function writeWorkspaceFile(root: string, path: string, text: string, overwrite: boolean): Promise<string> {
   const target = await safeWriteTarget(root, path);
   if (!overwrite) {
-    try { await access(target, constants.F_OK); throw new Error("File already exists"); } catch (error) {
+    try { await accessAsync(target, fsConstants.F_OK); throw new Error("File already exists"); } catch (error) {
       if (error instanceof Error && error.message === "File already exists") throw error;
     }
   }
@@ -801,18 +944,158 @@ async function writeWorkspaceFile(root: string, path: string, text: string, over
   return JSON.stringify({ path: displayWorkspacePath(root, target), sizeBytes: info.size, updatedAt: info.mtimeMs });
 }
 
+function stripLineNumberPrefixes(value: string): string {
+  const lines = value.split(/\r?\n/);
+  const nonEmpty = lines.filter((line) => line.length > 0);
+  if (!nonEmpty.length || !nonEmpty.every((line) => /^\s*\d+\|\s?/.test(line))) return value;
+  return lines.map((line) => line.replace(/^\s*\d+\|\s?/, "")).join("\n");
+}
+
+function matchLineNumbers(content: string, needle: string): number[] {
+  const lines: number[] = [];
+  let cursor = 0;
+  let line = 1;
+  while (true) {
+    const index = content.indexOf(needle, cursor);
+    if (index < 0) break;
+    for (let pos = cursor; pos < index; pos += 1) {
+      if (content[pos] === "\n") line += 1;
+    }
+    lines.push(line);
+    cursor = index + Math.max(1, needle.length);
+  }
+  return lines;
+}
+
+function findNearestBlockHint(original: string, oldText: string): string {
+  const fileLines = original.split(/\r?\n/);
+  const needleLines = oldText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!fileLines.length || !needleLines.length) return "";
+  const needleSet = new Set(needleLines);
+  const windowSize = Math.min(fileLines.length, Math.max(needleLines.length, 3));
+  let bestStart = -1;
+  let bestScore = 0;
+  for (let start = 0; start <= fileLines.length - windowSize; start += 1) {
+    let score = 0;
+    for (let offset = 0; offset < windowSize; offset += 1) {
+      const trimmed = (fileLines[start + offset] ?? "").trim();
+      if (!trimmed) continue;
+      if (needleSet.has(trimmed)) score += 3;
+      else if (needleLines.some((item) => item.length >= 6 && (trimmed.includes(item) || item.includes(trimmed)))) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+    }
+  }
+  if (bestStart < 0 || bestScore === 0) return "";
+  const previewStart = Math.max(0, bestStart - 1);
+  const previewEnd = Math.min(fileLines.length, bestStart + windowSize + 1);
+  const snippet = fileLines.slice(previewStart, previewEnd).map((line, i) => `${previewStart + i + 1}| ${line}`).join("\n");
+  return ` Nearest matching lines (L${previewStart + 1}-L${previewEnd}):\n${snippet}`;
+}
+
+function buildCompactDiff(original: string, updated: string): string {
+  const oldLines = original.split(/\r?\n/);
+  const newLines = updated.split(/\r?\n/);
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix += 1;
+  let oldEnd = oldLines.length - 1;
+  let newEnd = newLines.length - 1;
+  while (oldEnd >= prefix && newEnd >= prefix && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  const ctxStart = Math.max(0, prefix - 3);
+  const oldCtxEnd = Math.min(oldLines.length, oldEnd + 4);
+  const newCtxEnd = Math.min(newLines.length, newEnd + 4);
+  const header = `@@ -${ctxStart + 1},${Math.max(0, oldCtxEnd - ctxStart)} +${ctxStart + 1},${Math.max(0, newCtxEnd - ctxStart)} @@`;
+  const diffLines = [header];
+  for (let i = ctxStart; i < prefix; i += 1) diffLines.push(` ${oldLines[i]}`);
+  for (let i = prefix; i <= oldEnd; i += 1) diffLines.push(`-${oldLines[i]}`);
+  for (let i = prefix; i <= newEnd; i += 1) diffLines.push(`+${newLines[i]}`);
+  for (let i = oldEnd + 1; i < oldCtxEnd; i += 1) diffLines.push(` ${oldLines[i]}`);
+  if (diffLines.length > 80) {
+    return [...diffLines.slice(0, 78), `... (${diffLines.length - 78} more diff lines omitted)`].join("\n");
+  }
+  return diffLines.join("\n");
+}
+
 async function editWorkspaceFile(root: string, input: JsonObject): Promise<string> {
   const path = requiredString(input, "path");
   const oldText = requiredString(input, "old_text");
   const newText = typeof input.new_text === "string" ? input.new_text : "";
+  const replaceAll = Boolean(input.replace_all);
   const target = await workspacePath(root, path);
+  const relPath = displayWorkspacePath(root, target);
   const original = await readFile(target, "utf8");
-  const matches = original.split(oldText).length - 1;
-  if (!matches) throw new Error("old_text was not found");
-  if (!input.replace_all && matches !== 1) throw new Error(`old_text occurs ${matches} times; set replace_all=true or provide more context`);
-  const updated = input.replace_all ? original.split(oldText).join(newText) : original.replace(oldText, newText);
-  await writeFile(target, updated, "utf8");
-  return JSON.stringify({ path: displayWorkspacePath(root, target), replacements: input.replace_all ? matches : 1, sizeBytes: Buffer.byteLength(updated) });
+  const hasCrlf = original.includes("\r\n");
+
+  const applyLiteral = (source: string, needle: string, replacement: string): { updated: string; replacements: number } | null => {
+    const count = source.split(needle).length - 1;
+    if (!count) return null;
+    if (!replaceAll && count !== 1) {
+      const lines = matchLineNumbers(source, needle);
+      throw new Error(`old_text occurs ${count} times (lines ${lines.join(", ")}); set replace_all=true or provide more context`);
+    }
+    return {
+      updated: replaceAll ? source.split(needle).join(replacement) : source.replace(needle, replacement),
+      replacements: replaceAll ? count : 1
+    };
+  };
+
+  let applied = applyLiteral(original, oldText, newText);
+  if (!applied) {
+    const stripped = stripLineNumberPrefixes(oldText);
+    if (stripped !== oldText) applied = applyLiteral(original, stripped, newText);
+  }
+  if (!applied) {
+    const normOrig = original.replace(/\r\n/g, "\n");
+    const normOld = stripLineNumberPrefixes(oldText).replace(/\r\n/g, "\n");
+    const normNew = newText.replace(/\r\n/g, "\n");
+    const lfResult = applyLiteral(normOrig, normOld, normNew);
+    if (lfResult) {
+      applied = {
+        updated: hasCrlf ? lfResult.updated.replace(/\n/g, "\r\n") : lfResult.updated,
+        replacements: lfResult.replacements
+      };
+    }
+  }
+  if (!applied && !replaceAll) {
+    const eol = hasCrlf ? "\r\n" : "\n";
+    const fileLines = original.split(/\r?\n/);
+    const needleLines = stripLineNumberPrefixes(oldText).split(/\r?\n/);
+    if (needleLines.length > 0 && needleLines.length <= fileLines.length) {
+      const hits: number[] = [];
+      for (let start = 0; start <= fileLines.length - needleLines.length; start += 1) {
+        let allMatch = true;
+        for (let offset = 0; offset < needleLines.length; offset += 1) {
+          if (fileLines[start + offset]!.trimEnd() !== needleLines[offset]!.trimEnd()) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) hits.push(start);
+      }
+      if (hits.length === 1) {
+        const start = hits[0]!;
+        const replacementLines = newText.split(/\r?\n/);
+        const nextLines = [...fileLines.slice(0, start), ...replacementLines, ...fileLines.slice(start + needleLines.length)];
+        applied = { updated: nextLines.join(eol), replacements: 1 };
+      } else if (hits.length > 1) {
+        throw new Error(`old_text occurs ${hits.length} times (lines ${hits.map((h) => h + 1).join(", ")}); set replace_all=true or provide more context`);
+      }
+    }
+  }
+
+  if (!applied) {
+    throw new Error(`old_text was not found in ${relPath}.${findNearestBlockHint(original, oldText)}`);
+  }
+
+  await writeFile(target, applied.updated, "utf8");
+  const sizeBytes = Buffer.byteLength(applied.updated);
+  const diff = buildCompactDiff(original, applied.updated);
+  return `Edited ${relPath} (${applied.replacements} replacement${applied.replacements === 1 ? "" : "s"}, ${sizeBytes} bytes)\n${diff}`;
 }
 
 async function globWorkspace(root: string, pattern: string): Promise<string> {
@@ -827,37 +1110,175 @@ async function globWorkspace(root: string, pattern: string): Promise<string> {
   return JSON.stringify(matches);
 }
 
-async function grepWorkspace(root: string, input: JsonObject): Promise<string> {
+let cachedRgPath: string | null | undefined;
+function resolveRipgrep(): string | null {
+  if (cachedRgPath !== undefined) return cachedRgPath;
+  const searchDirs = [...(process.env.PATH ?? "").split(":"), "/usr/bin", "/usr/local/bin", "/bin"].filter(Boolean);
+  for (const dir of searchDirs) {
+    if (!isAbsolute(dir)) continue;
+    const candidate = join(dir, "rg");
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      cachedRgPath = candidate;
+      return candidate;
+    } catch { /* Continue probing PATH. */ }
+  }
+  cachedRgPath = null;
+  return null;
+}
+
+async function grepWithRipgrep(
+  rgBinary: string,
+  root: string,
+  options: { query: string; pattern: string; regex: boolean; caseSensitive: boolean; contextLines: number; filesOnly: boolean; limit: number },
+  signal?: AbortSignal
+): Promise<string> {
+  const args = [
+    "--no-heading",
+    "--color=never",
+    "--max-filesize", "8M",
+    "--glob", "!.git/**",
+    "--glob", "!node_modules/**",
+    options.caseSensitive ? "--case-sensitive" : "--ignore-case",
+    ...(options.regex ? [] : ["--fixed-strings"]),
+    ...(options.filesOnly ? ["--files-with-matches"] : ["--line-number"]),
+    ...(options.contextLines > 0 && !options.filesOnly ? ["-C", String(options.contextLines)] : []),
+    ...(options.pattern !== "**/*" ? ["--glob", options.pattern] : []),
+    "--", options.query, "."
+  ];
+  return new Promise((resolvePromise, reject) => {
+    signal?.throwIfAborted();
+    const child = spawn(rgBinary, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    const lines: string[] = [];
+    let matchCount = 0;
+    let truncated = false;
+    let buffer = "";
+    let stderr = "";
+    const abort = () => { child.kill("SIGKILL"); };
+    signal?.addEventListener("abort", abort, { once: true });
+
+    const consumeLine = (rawLine: string) => {
+      if (!rawLine || truncated) return;
+      const cleaned = rawLine.startsWith("./") ? rawLine.slice(2) : rawLine;
+      const isSeparator = cleaned === "--";
+      const isMatchLine = options.filesOnly || (!isSeparator && /^[^:]+:\d+:/.test(cleaned));
+      if (isMatchLine) {
+        if (matchCount >= options.limit) {
+          truncated = true;
+          child.kill("SIGTERM");
+          return;
+        }
+        matchCount += 1;
+      }
+      lines.push(cleaned.length > 500 ? `${cleaned.slice(0, 500)}…` : cleaned);
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      let nl = buffer.indexOf("\n");
+      while (nl >= 0) {
+        consumeLine(buffer.slice(0, nl).replace(/\r$/, ""));
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf("\n");
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => { if (stderr.length < 4096) stderr += chunk; });
+    child.on("error", (error) => {
+      signal?.removeEventListener("abort", abort);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", abort);
+      if (signal?.aborted) { reject(signal.reason ?? new DOMException("Aborted", "AbortError")); return; }
+      if (buffer.trim()) consumeLine(buffer.replace(/\r$/, ""));
+      if (!truncated && code !== 0 && code !== 1) {
+        reject(new Error(stderr.trim() || `rg failed with exit code ${code}`));
+        return;
+      }
+      if (!lines.length) { resolvePromise("No matches found."); return; }
+      if (truncated) lines.push(`[Truncated at ${options.limit} matches; narrow query or pattern for more]`);
+      resolvePromise(lines.join("\n"));
+    });
+  });
+}
+
+async function grepWorkspace(root: string, input: JsonObject, signal?: AbortSignal): Promise<string> {
   const query = requiredString(input, "query");
   const pattern = normalizeWorkspaceInput(optionalString(input, "pattern") || "**/*");
   if (isAbsolute(pattern) || pattern.split("/").includes("..")) throw new Error("Glob must be relative to /workspace");
-  const matcher = input.regex ? new RegExp(query, "i") : null;
-  const results: Array<{ path: string; line: number; text: string }> = [];
-  for await (const item of glob(pattern, { cwd: root, withFileTypes: true, exclude: ["**/node_modules/**", "**/.git/**"] })) {
+  const isRegex = Boolean(input.regex);
+  const caseSensitive = Boolean(input.case_sensitive);
+  const contextLines = optionalInteger(input, "context_lines", 0, 0, 10);
+  const filesOnly = Boolean(input.files_only);
+  const limit = optionalInteger(input, "limit", 100, 1, 500);
+  const matcher = isRegex ? new RegExp(query, caseSensitive ? "" : "i") : null;
+  const canonicalRoot = await realpath(root);
+
+  const rgBinary = resolveRipgrep();
+  if (rgBinary) {
+    return grepWithRipgrep(rgBinary, canonicalRoot, {
+      query, pattern, regex: isRegex, caseSensitive, contextLines, filesOnly, limit
+    }, signal);
+  }
+
+  const lines: string[] = [];
+  let count = 0;
+  let truncated = false;
+  const needle = caseSensitive ? query : query.toLocaleLowerCase();
+  for await (const item of glob(pattern, { cwd: canonicalRoot, withFileTypes: true, exclude: ["**/node_modules/**", "**/.git/**"] })) {
+    signal?.throwIfAborted();
     if (!item.isFile()) continue;
     const path = resolve(item.parentPath, item.name);
     const canonical = await realpath(path);
-    const canonicalRoot = await realpath(root);
     if (canonical !== canonicalRoot && !canonical.startsWith(`${canonicalRoot}${sep}`)) continue;
     const info = await stat(path);
     if (info.size > MAX_FILE_BYTES) continue;
-    let text: string;
-    try { text = await readFile(path, "utf8"); } catch { continue; }
-    for (const [index, line] of text.split(/\r?\n/).entries()) {
-      if (matcher ? matcher.test(line) : line.toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
-        results.push({ path: displayWorkspacePath(root, path), line: index + 1, text: line.slice(0, 2_000) });
-        if (results.length >= 500) return JSON.stringify(results);
-      }
+    let raw: Buffer;
+    try { raw = await readFile(path); } catch { continue; }
+    if (isBinaryBuffer(raw)) continue;
+    const fileLines = raw.toString("utf8").split(/\r?\n/);
+    const rel = displayWorkspacePath(canonicalRoot, path);
+    const matchedIndices: number[] = [];
+    for (let index = 0; index < fileLines.length; index += 1) {
+      const line = fileLines[index]!;
+      const hit = matcher ? matcher.test(line) : (caseSensitive ? line : line.toLocaleLowerCase()).includes(needle);
       if (matcher?.global) matcher.lastIndex = 0;
+      if (hit) matchedIndices.push(index);
     }
+    if (!matchedIndices.length) continue;
+    if (filesOnly) {
+      lines.push(rel);
+      count += 1;
+      if (count >= limit) { truncated = true; break; }
+      continue;
+    }
+    let lastPrinted = -1;
+    for (const matchIndex of matchedIndices) {
+      if (count >= limit) { truncated = true; break; }
+      const from = Math.max(0, matchIndex - contextLines);
+      const to = Math.min(fileLines.length - 1, matchIndex + contextLines);
+      if (contextLines > 0 && lastPrinted >= 0 && from > lastPrinted + 1) lines.push("--");
+      for (let i = Math.max(from, lastPrinted + 1); i <= to; i += 1) {
+        const sepChar = i === matchIndex ? ":" : "-";
+        const text = fileLines[i]!;
+        lines.push(`${rel}${sepChar}${i + 1}${sepChar}${text.length > 500 ? `${text.slice(0, 500)}…` : text}`);
+      }
+      lastPrinted = to;
+      count += 1;
+    }
+    if (truncated) break;
   }
-  return JSON.stringify(results);
+  if (!lines.length) return "No matches found.";
+  if (truncated) lines.push(`[Truncated at ${limit} matches; narrow query or pattern for more]`);
+  return lines.join("\n");
 }
 
-async function runShell(root: string, input: JsonObject, signal: AbortSignal): Promise<string> {
+async function runShell(root: string, input: JsonObject, signal: AbortSignal, directHost = false): Promise<string> {
   const cwd = await workspacePath(root, optionalString(input, "cwd") ?? ".");
-  const timeout = optionalInteger(input, "timeout", 30, 1, 120) * 1_000;
-  return executeShell(requiredString(input, "command"), cwd, timeout, signal);
+  const timeout = optionalInteger(input, "timeout", 60, 1, 300) * 1_000;
+  return executeShell(requiredString(input, "command"), cwd, timeout, signal, { directHost });
 }
 
 interface SkillMetadata { name: string; description: string; directory: string; }

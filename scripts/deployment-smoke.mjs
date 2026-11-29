@@ -140,6 +140,7 @@ try {
         modelId: model.id,
         tools: {
           ...agent.execution.tools,
+          directOverrides: { ...agent.execution.tools.directOverrides, background_start: true },
           approvalOverrides: { ...agent.execution.tools.approvalOverrides, background_start: "never" }
         }
       }

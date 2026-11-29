@@ -161,6 +161,88 @@
   color: var(--err);
 }
 
+.field-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.info-hint-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: help;
+}
+
+.info-hint-label {
+  border-bottom: 1px dotted color-mix(in srgb, var(--text-muted) 55%, transparent);
+  text-underline-offset: 3px;
+}
+
+.info-hint-trigger:hover .info-hint-label,
+.info-hint-trigger:focus-visible .info-hint-label,
+.info-hint-trigger[data-state="open"] .info-hint-label {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.info-hint-icon {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  opacity: 0.78;
+  transition: color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+
+.info-hint-trigger:hover .info-hint-icon,
+.info-hint-trigger:focus-visible .info-hint-icon,
+.info-hint-trigger[data-state="open"] .info-hint-icon {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.info-hint-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.info-hint-popover {
+  z-index: 95;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 9px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--surface-2) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-3);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  animation: info-hint-in var(--dur-fast) var(--ease);
+}
+
+@keyframes info-hint-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .info-hint-popover { animation: none; }
+}
+
 .input,
 .select,
 .textarea {
@@ -429,6 +511,11 @@
   cursor: pointer;
 }
 
+.switch-control.has-hint input {
+  width: 44px;
+  right: auto;
+}
+
 .switch-control input:disabled {
   cursor: not-allowed;
 }
@@ -476,6 +563,11 @@
 
 .switch-label {
   min-width: 0;
+}
+
+.switch-label .info-hint-trigger {
+  position: relative;
+  z-index: 2;
 }
 
 .policy-segmented {

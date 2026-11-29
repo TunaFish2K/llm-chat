@@ -6,7 +6,7 @@ import type { ContainerEngineDto, ConversationEnvironmentDto, ExecutionEnvironme
 import { linkClick, routes } from "../lib/router";
 import { endpoints } from "../lib/api";
 import { t, useLocale } from "../lib/i18n";
-import { Field } from "../lib/ui";
+import { Field, Switch } from "../lib/ui";
 import { toastError } from "../lib/app-state";
 
 export function EnvironmentSettings({ value, onChange }: { value: ExecutionEnvironment | undefined; onChange: (value: ExecutionEnvironment) => void }) {
@@ -23,10 +23,20 @@ export function EnvironmentSettings({ value, onChange }: { value: ExecutionEnvir
     <h3>{t("environment.title")}</h3>
     <Field label={t("environment.title")}>
       <select className="select" aria-label={t("environment.title")} value={current ? "container" : "host"}
-        onChange={event => onChange(event.target.value === "host" ? { type: "host" } : { type: "container", engine: "docker", image: "llm-chat-runtime:alpine", preloadResourceIds: ["builtin:tools"], idleTimeoutMinutes: 15 })}>
+        onChange={event => onChange(event.target.value === "host" ? { type: "host", sandbox: true } : { type: "container", engine: "docker", image: "llm-chat-runtime:alpine", preloadResourceIds: ["builtin:tools"], idleTimeoutMinutes: 15 })}>
         <option value="host">{t("environment.host")}</option><option value="container">{t("environment.container")}</option>
       </select>
     </Field>
+    {!current ? (
+      <div style={{ marginTop: 10 }}>
+        <Switch
+          label={t("environment.host_sandbox")}
+          hint={t("environment.host_sandbox_hint")}
+          checked={value?.type !== "host" || value.sandbox !== false}
+          onChange={(checked) => onChange({ type: "host", sandbox: checked })}
+        />
+      </div>
+    ) : null}
     {current ? <>
       <div className="form-grid">
         <Field label={t("environment.engine")}>

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
 
 export class ShellError extends Error {
   readonly code: number | null;
@@ -18,7 +19,29 @@ export interface ShellResult {
   truncated: boolean;
 }
 
-export function executeShell(command: string, cwd: string, timeout: number, signal: AbortSignal): Promise<string> {
+function resolveDirectHostShell(): string {
+  const candidates = [process.env.SHELL, "/bin/bash", "/usr/bin/bash", "/bin/sh"].filter((item): item is string => Boolean(item));
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* Try next shell candidate. */ }
+  }
+  return "/bin/sh";
+}
+
+export function executeShell(
+  command: string,
+  cwd: string,
+  timeout: number,
+  signal: AbortSignal,
+  options: { directHost?: boolean } = {}
+): Promise<string> {
+  if (options.directHost) {
+    const shell = resolveDirectHostShell();
+    const env: NodeJS.ProcessEnv = { ...process.env, LANG: process.env.LANG || "C.UTF-8" };
+    return executeProcess(shell, ["-c", command], cwd, timeout, signal, { env });
+  }
   return executeProcess("/bin/sh", ["-lc", command], cwd, timeout, signal);
 }
 

@@ -48,13 +48,13 @@ recommendedApprovals: workspace_shell=always, background_start=always, backgroun
 
 Use tools to complete the user's current task, such as looking up information, calculating a result, processing files, or running a batch script. Choose the smallest set of actions that completes the request, and report results only after the corresponding tool returns.
 
-For local reading and analysis, prefer file tools or \`workspace_shell_readonly\` when available. Use \`workspace_shell\` when the task requires writes or capabilities outside the read-only sandbox, following the Agent's existing permissions and approval rules. Foreground shell commands must be non-interactive and finish within their maximum timeout of 120 seconds.
+For local reading and analysis, prefer file tools (\`workspace_read_file\`, \`workspace_grep\`, \`workspace_glob\`, \`workspace_list\`) or \`workspace_shell_readonly\` when available. Use \`workspace_shell\` when running tests/builds, writing files via CLI, or when host direct / container mode is active. Foreground shell commands must be non-interactive and finish within their maximum timeout of 300 seconds.
 
 Use \`background_start\` when the requested task needs more time, must continue beyond the current model step, or needs interactive input. Prefer \`pipe\` mode for file processing and batch commands; use \`pty\` only when the requested command requires a terminal. Inspect a command's help before choosing unfamiliar flags.
 
 Retain the task id and wait with \`background_wait\`. Use \`background_read\` with the returned cursor when more output is needed. Avoid repeated polling without advancing the cursor. Use \`background_write\` only when input is needed and include a concrete audit reason. Stop a task when the user requests cancellation, it is no longer needed, or continuing is unsafe.
 
-Keep execution tied to the user's request. Do not launch an autonomous coding workflow or a persistent service as an unsolicited next step. A background task is complete only when its result has been checked; starting the process alone does not complete the user's task.
+A background task is complete only when its result has been checked; starting the process alone does not complete the user's task.
 `
   },
   {

@@ -405,3 +405,32 @@ it("compacts successive chunks, accumulates partial usage and invalidates edited
   expect(incremental.throughOrdinal).toBeGreaterThan(replacement.throughOrdinal);
   expect(requests.at(-1)!.messages[0]!.text).toContain(`现有摘要：\n${replacement.text}`);
 });
+
+it("prunes bulky older tool outputs within a single active multi-step turn while keeping recent steps verbatim", async () => {
+  const store = createStore();
+  const seeded = seedModel(store);
+  const model = store.updateModel(seeded.model.id, { contextWindow: 2500 })!;
+  const conversation = store.createConversation({ systemPrompt: "", contextPolicy: "trim" });
+  const turn = store.createMessageGeneration(conversation.id, "inspect the repo");
+  for (let step = 0; step < 8; step += 1) {
+    const id = `call-${step}`;
+    store.upsertToolCall(turn.generationId, { id, name: "workspace_read_file", arguments: `{"path":"file-${step}.ts"}` }, step * 1000, step, false);
+    store.updateToolCall(id, {
+      approvalState: "completed",
+      output: step < 2 ? `HEAD-${step}-` + "a".repeat(6000) + `-TAIL-${step}` : `recent-output-${step}`
+    });
+  }
+  const built = await buildContext(
+    store, store.getGenerationRecord(turn.generationId)!, model,
+    store.getConnection(seeded.connection.id)!, new AbortController().signal
+  );
+  const toolContents = built.messages
+    .filter((message) => message.role === "tool")
+    .flatMap((message) => (message.toolResults ?? []).map((result) => result.content));
+  expect(toolContents[0]).toContain("HEAD-0-");
+  expect(toolContents[0]).toContain("pruned");
+  expect(toolContents[0]).toContain("-TAIL-0");
+  expect(toolContents.at(-1)).toBe("recent-output-7");
+  expect(built.metadata.estimatedInputTokens).toBeLessThan(2500);
+  store.close();
+});

@@ -1,4 +1,5 @@
 import { DelayedLoading } from "../components/DelayedLoading";
+import { InfoHint } from "../components/InfoHint";
 import { Modal } from "../components/AnimatedModal";
 export { Modal };
 import { t, useLocale } from "./i18n";
@@ -48,40 +49,47 @@ export function LoadingState({ label = t("index.loading_2") }: { label?: string 
 export function Field({
   label,
   hint,
+  inlineHint = false,
   children,
   htmlFor
 }: {
   label: string;
   hint?: string | undefined;
+  inlineHint?: boolean;
   children: ReactNode;
   htmlFor?: string | undefined;
 }) {
   useLocale();
   return (
     <div className="field">
-      <label htmlFor={htmlFor}>{label}</label>
+      {hint && !inlineHint
+        ? <InfoHint as="label" htmlFor={htmlFor} text={hint}>{label}</InfoHint>
+        : <label htmlFor={htmlFor}>{label}</label>}
       {children}
-      {hint ? <span className="hint">{hint}</span> : null}
+      {hint && inlineHint ? <span className="hint">{hint}</span> : null}
     </div>
   );
 }
 
 export function Switch({
   label,
+  hint,
   checked,
   disabled = false,
   hideLabel = false,
   onChange
 }: {
   label: ReactNode;
+  hint?: string | undefined;
   checked: boolean;
   disabled?: boolean;
   hideLabel?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   useLocale();
+  const labelNode = hint && !hideLabel ? <InfoHint text={hint}>{label}</InfoHint> : label;
   return (
-    <label className={`switch-control${disabled ? " disabled" : ""}`}>
+    <label className={`switch-control${disabled ? " disabled" : ""}${hint && !hideLabel ? " has-hint" : ""}`}>
       <input
         type="checkbox"
         role="switch"
@@ -90,7 +98,7 @@ export function Switch({
         onChange={(event) => onChange(event.target.checked)}
       />
       <span className="switch-track" aria-hidden="true"><span /></span>
-      <span className={hideLabel ? "sr-only" : "switch-label"}>{label}</span>
+      <span className={hideLabel ? "sr-only" : "switch-label"}>{labelNode}</span>
     </label>
   );
 }
