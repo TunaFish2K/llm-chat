@@ -1262,8 +1262,8 @@ async function grepWorkspace(root: string, input: JsonObject, signal?: AbortSign
       if (contextLines > 0 && lastPrinted >= 0 && from > lastPrinted + 1) lines.push("--");
       for (let i = Math.max(from, lastPrinted + 1); i <= to; i += 1) {
         const sepChar = i === matchIndex ? ":" : "-";
-        const text = fileLines[i]!;
-        lines.push(`${rel}${sepChar}${i + 1}${sepChar}${text.length > 500 ? `${text.slice(0, 500)}…` : text}`);
+        const entry = `${rel}${sepChar}${i + 1}${sepChar}${fileLines[i]!}`;
+        lines.push(entry.length > 500 ? `${entry.slice(0, 500)}…` : entry);
       }
       lastPrinted = to;
       count += 1;
