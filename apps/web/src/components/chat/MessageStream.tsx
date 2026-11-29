@@ -13,12 +13,14 @@ import {
   Gauge,
   GitFork,
   LoaderCircle,
+  Minimize2,
   Pencil,
   RotateCcw,
   Settings2,
   Square,
   Wrench
 } from "lucide-react";
+import { InfoHint } from "../InfoHint";
 import { CancelGenerationButton } from "./CancelGenerationButton";
 import type { GenerationDto, ImageGenerationJobDto, MessageDto, ToolCallDto } from "@llm-chat/contracts";
 import { endpoints } from "../../lib/api";
@@ -273,6 +275,26 @@ function GenerationTimeline({
         return <Markdown key={blockKey} text={block.content} streaming={!block.complete} />;
       })}
 
+      {generation.context?.compactedSteps || generation.context?.prunedSteps ? (
+        <div className="context-compaction-bar" role="status">
+          {generation.context.compactedSteps ? (
+            <span className="context-compaction-pill">
+              <Minimize2 size={12} aria-hidden="true" />
+              <InfoHint text={t("MessageStream.context_compacted_steps_hint", { value1: generation.context.compactedSteps })}>
+                {t("MessageStream.context_compacted_steps", { value1: generation.context.compactedSteps })}
+              </InfoHint>
+            </span>
+          ) : null}
+          {generation.context.prunedSteps ? (
+            <span className="context-compaction-pill">
+              <Minimize2 size={12} aria-hidden="true" />
+              <InfoHint text={t("MessageStream.context_pruned_steps_hint", { value1: generation.context.prunedSteps })}>
+                {t("MessageStream.context_pruned_steps", { value1: generation.context.prunedSteps })}
+              </InfoHint>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {!busy && !generation.error && generation.status !== "completed" ? <div role="status"><StatusTag status={generation.status} /></div> : null}
       {!busy && !timeline.length && !generation.error && generation.status === "completed" ? <p className="small muted">{t("MessageStream.no_content_generated")}</p> : null}
       {generation.error ? (
@@ -281,7 +303,7 @@ function GenerationTimeline({
           <p>{displayError(generation.error)}</p>
         </div>
       ) : null}
-      {generation.stopReason && generation.status !== "completed" ? (
+      {generation.stopReason && generation.status !== "completed" && generation.status !== "waiting-continue" ? (
         <p className="muted small">{t("MessageStream.stop_reason", { value1: (generation.stopReason) })}</p>
       ) : null}
 

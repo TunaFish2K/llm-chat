@@ -812,29 +812,103 @@ describe("GenerationRunner tools and approval", () => {
     expect(existsSync(resolve(store.dataDir, "attachment-workspaces", record.conversationId, "tool-outputs/call-large.txt"))).toBe(true);
   });
 
-  it("wraps up gracefully without tools when reaching the Agent's maximum tool rounds", async () => {
+  it("pauses in waiting-continue when reaching an explicit finite maxToolRounds and resumes cleanly", async () => {
     const store = createStore();
     const generation = seedGeneration(store);
-    const record = store.getGenerationRecord(generation.generationId)!;
-    const maxRounds = record.agentSnapshot.execution.maxToolRounds!;
+    store.updateGenerationMaxToolRounds(generation.generationId, 3);
     let step = 0;
-    const tool = serverTool("loop", async () => "again");
-    const stream = vi.fn((_protocol, req) => {
-      if ((req.tools ?? []).length === 0) {
-        return events([
-          { type: "block", index: 0, blockType: "text", content: "Reached limit; summary of progress.", complete: true },
-          { type: "complete", stopReason: "stop" }
-        ]);
+    const tool = serverTool("step_work", async (args) => `result-${String(args.n)}`);
+    const stream = vi.fn(() => {
+      if (step < 5) {
+        const current = step++;
+        return events([toolCall(`step-${current}`, "step_work", JSON.stringify({ n: current }))]);
       }
-      return events([toolCall(`loop-${step++}`, "loop", "{}")]);
+      return events([
+        { type: "block", index: 0, blockType: "text", content: "All 5 steps finished.", complete: true },
+        { type: "complete", stopReason: "stop" }
+      ]);
     });
     const runner = makeRunner(store, { buildTools: async () => [tool], stream });
     runner.start(generation.generationId);
 
-    const result = await terminal(store, generation.generationId);
-    expect(stream).toHaveBeenCalledTimes(maxRounds + 1);
-    expect(result).toMatchObject({ status: "completed", stopReason: "max_tool_rounds" });
-    expect(result.toolCalls).toHaveLength(maxRounds);
+    const paused = await inactiveWithStatus(runner, store, generation, "waiting-continue");
+    expect(paused).toMatchObject({ status: "waiting-continue", stopReason: "max_tool_rounds" });
+    expect(paused.toolCalls).toHaveLength(3);
+
+    // Extend budget and resume seamlessly on the same generation.
+    store.updateGenerationMaxToolRounds(generation.generationId, null);
+    runner.start(generation.generationId);
+    const completed = await terminal(store, generation.generationId);
+    expect(completed).toMatchObject({ status: "completed", stopReason: "stop" });
+    expect(completed.toolCalls).toHaveLength(5);
+    expect(completed.blocks.at(-1)?.content).toBe("All 5 steps finished.");
+  });
+
+  it("pauses in waiting-continue on repeated doom loops while allowing polling tools with changing output", async () => {
+    const store = createStore();
+    const generation = seedGeneration(store);
+    expect(store.getGenerationRecord(generation.generationId)!.agentSnapshot.execution.maxToolRounds).toBeNull();
+    let step = 0;
+    const tool = serverTool("stuck_tool", async () => "same-unchanged-output");
+    const prompts: string[] = [];
+    const stream = vi.fn((_protocol, req) => {
+      prompts.push(req.systemPrompt);
+      return events([toolCall(`dup-${step++}`, "stuck_tool", '{"target":"same"}')]);
+    });
+    const runner = makeRunner(store, { buildTools: async () => [tool], stream });
+    runner.start(generation.generationId);
+
+    const paused = await inactiveWithStatus(runner, store, generation, "waiting-continue");
+    expect(paused).toMatchObject({ status: "waiting-continue", stopReason: "doom_loop" });
+    expect(paused.toolCalls).toHaveLength(5);
+    expect(prompts[3]).toContain("<loop_guard>");
+    expect(runner.finishWaitingContinue(generation.generationId)).toBe(true);
+    expect(store.getGeneration(generation.generationId)).toMatchObject({ status: "completed", stopReason: "doom_loop" });
+  });
+
+  it("recovers reactively from provider context-overflow errors by triggering emergency mid-run compaction", async () => {
+    const store = createStore();
+    const generation = seedGeneration(store);
+    let stepCalls = 0;
+    const buildCalls: Array<{ budgetOverride?: number; forceMidRunCompaction?: boolean }> = [];
+    const buildContextSpy = vi.fn(async (_store, _rec, _model, _conn, _sig, _imgs, opts) => {
+      buildCalls.push({
+        ...(opts?.budgetOverride !== undefined ? { budgetOverride: opts.budgetOverride } : {}),
+        ...(opts?.forceMidRunCompaction ? { forceMidRunCompaction: true } : {})
+      });
+      return {
+        systemPrompt: "sys",
+        messages: [{ role: "user" as const, text: "do work" }],
+        metadata: {
+          policy: "auto" as const,
+          strategy: opts?.forceMidRunCompaction ? "summary" as const : "raw" as const,
+          omittedMessages: 0,
+          estimatedInputTokens: opts?.forceMidRunCompaction ? 4000 : 20000,
+          summaryUsed: Boolean(opts?.forceMidRunCompaction),
+          ...(opts?.forceMidRunCompaction ? { compactedSteps: 4, compactedThroughStep: 3, compactionCount: 1 } : {})
+        }
+      };
+    });
+    const stream = vi.fn(() => {
+      stepCalls += 1;
+      if (stepCalls === 1) {
+        return (async function* () {
+          throw new ProviderError("context_length_exceeded", "prompt is too long: 210000 tokens > 200000");
+        })();
+      }
+      return events([
+        { type: "block", index: 0, blockType: "text", content: "Recovered cleanly after emergency compaction.", complete: true },
+        { type: "complete", stopReason: "stop" }
+      ]);
+    });
+    const runner = makeRunner(store, { buildContext: buildContextSpy, stream });
+    runner.start(generation.generationId);
+
+    const completed = await terminal(store, generation.generationId);
+    expect(completed).toMatchObject({ status: "completed", stopReason: "stop" });
+    expect(buildCalls).toHaveLength(2);
+    expect(buildCalls[1]).toEqual({ budgetOverride: 14000, forceMidRunCompaction: true });
+    expect(completed.context).toMatchObject({ compactedSteps: 4, compactionCount: 1 });
   });
 });
 

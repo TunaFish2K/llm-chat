@@ -342,7 +342,7 @@ export class PluginManager {
   }
 
   private usedByActiveGeneration(id: string): boolean {
-    const rows = this.store.sqlite.prepare("SELECT agent_snapshot_json FROM generations WHERE status IN ('queued','running','waiting-approval')").all() as Row[];
+    const rows = this.store.sqlite.prepare("SELECT agent_snapshot_json FROM generations WHERE status IN ('queued','running','waiting-approval','waiting-continue')").all() as Row[];
     return rows.some((row) => {
       try {
         const snapshot = JSON.parse(String(row.agent_snapshot_json ?? "{}")) as { toolRevisions?: Record<string, string> };

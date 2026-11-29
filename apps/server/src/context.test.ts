@@ -1,7 +1,8 @@
 import { updateDefaultAgentExecution } from "./test-helpers";
-import { adapterFor, type ProviderAdapter, type ProviderEvent } from "@llm-chat/providers";
+import { adapterFor, prepareMessages, type ProviderAdapter, type ProviderEvent } from "@llm-chat/providers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildContext, compactConversationContext, ContextError, estimateTokens } from "./context";
+import { buildContext, compactConversationContext, ContextError, estimateTokens, isContextOverflowError } from "./context";
+import { providerRequestContext } from "./provider-context";
 import type { Store } from "./database";
 import { cleanupStores, createStore as createTestStore, seedModel } from "./test-helpers";
 
@@ -433,4 +434,102 @@ it("prunes bulky older tool outputs within a single active multi-step turn while
   expect(toolContents.at(-1)).toBe("recent-output-7");
   expect(built.metadata.estimatedInputTokens).toBeLessThan(2500);
   store.close();
+});
+
+it("persists mid-run step compaction checkpoints with cache-stable prefixes and next-turn continuity", async () => {
+  const store = createStore();
+  const seeded = seedModel(store);
+  const model = store.updateModel(seeded.model.id, { contextWindow: 2400 })!;
+  const connection = store.getConnection(seeded.connection.id)!;
+  const conversation = store.createConversation({ systemPrompt: "", contextPolicy: "auto" });
+  const turn = store.createMessageGeneration(conversation.id, "refactor auth and run tests");
+  for (let step = 0; step < 6; step += 1) {
+    const id = `mid-call-${step}`;
+    store.upsertToolCall(turn.generationId, { id, name: "workspace_read_file", arguments: `{"path":"src/mod-${step}.ts"}` }, step * 1000, step, false);
+    store.updateToolCall(id, {
+      approvalState: "completed",
+      output: `step-${step}-` + "x".repeat(2600)
+    });
+  }
+  const summaryCalls: unknown[] = [];
+  vi.mocked(adapterFor).mockReturnValue({
+    protocol: "openai-chat",
+    listModels: async () => [],
+    async *stream(req) {
+      summaryCalls.push(req);
+      yield { type: "block", index: 0, blockType: "text", content: "1. 目标：重构认证\n2. 已读取 mod-0..mod-3", complete: true };
+      yield { type: "usage", usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 } };
+      yield { type: "complete", stopReason: "stop" };
+    }
+  });
+
+  const firstBuilt = await buildContext(store, store.getGenerationRecord(turn.generationId)!, model, connection, new AbortController().signal);
+  expect(summaryCalls.length).toBeGreaterThanOrEqual(1);
+  expect(firstBuilt.metadata.summaryUsed).toBe(true);
+  expect(firstBuilt.metadata.compactedSteps).toBeGreaterThanOrEqual(2);
+  expect(firstBuilt.metadata.compactionCount).toBe(1);
+  expect(store.getLatestGenerationCompaction(turn.generationId)).toBeDefined();
+  // PrepareMessages guarantees strict tool_use/tool_result pairing after mid-run compaction.
+  expect(() => prepareMessages({
+    connection, modelKey: model.modelKey, systemPrompt: firstBuilt.systemPrompt,
+    messages: firstBuilt.messages, settings: store.getGenerationRecord(turn.generationId)!.settings,
+    capabilities: model.capabilities, requestContext: providerRequestContext(store.getGenerationRecord(turn.generationId)!, "test"), signal: new AbortController().signal
+  })).not.toThrow();
+
+  // Adding a small next step reuses the exact persisted checkpoint prefix without re-summarizing (Prompt Cache hit!).
+  const prevSummaryCalls = summaryCalls.length;
+  store.upsertToolCall(turn.generationId, { id: "mid-call-6", name: "workspace_list", arguments: "{}" }, 6000, 6, false);
+  store.updateToolCall("mid-call-6", { approvalState: "completed", output: "src/index.ts" });
+  const secondBuilt = await buildContext(store, store.getGenerationRecord(turn.generationId)!, model, connection, new AbortController().signal);
+  expect(summaryCalls.length).toBe(prevSummaryCalls);
+  expect(secondBuilt.messages.slice(0, 3)).toEqual(firstBuilt.messages.slice(0, 3));
+  expect(secondBuilt.metadata.compactedSteps).toBe(firstBuilt.metadata.compactedSteps);
+
+  // Completing the generation and starting a follow-up user turn keeps the compacted working memory instead of re-expanding raw steps.
+  store.updateGenerationBlock(turn.generationId, 7000, "text", "Done refactoring.", true);
+  store.finishGeneration(turn.generationId, "completed", { stopReason: "stop" });
+  const nextTurn = store.createMessageGeneration(conversation.id, "now add edge-case tests");
+  const followUpBuilt = await buildContext(store, store.getGenerationRecord(nextTurn.generationId)!, model, connection, new AbortController().signal);
+  expect(summaryCalls.length).toBe(prevSummaryCalls);
+  expect(followUpBuilt.messages.some((m) => m.role === "assistant" && m.text.includes("当前任务较早步骤摘要"))).toBe(true);
+  store.close();
+});
+
+it("slims bulky older toolCalls arguments and atomically drops oldest step pairs while preserving valid tool pairing", async () => {
+  const store = createStore();
+  const seeded = seedModel(store);
+  const model = store.updateModel(seeded.model.id, { contextWindow: 1800 })!;
+  const connection = store.getConnection(seeded.connection.id)!;
+  const conversation = store.createConversation({ systemPrompt: "", contextPolicy: "trim" });
+  const turn = store.createMessageGeneration(conversation.id, "write large modules");
+  for (let step = 0; step < 6; step += 1) {
+    const id = `write-${step}`;
+    store.upsertToolCall(
+      turn.generationId,
+      { id, name: "workspace_write_file", arguments: JSON.stringify({ path: `f-${step}.ts`, content: `CODE-${step}-` + "z".repeat(4000) }) },
+      step * 1000,
+      step,
+      false
+    );
+    store.updateToolCall(id, { approvalState: "completed", output: `wrote f-${step}.ts (${step})` });
+  }
+  const built = await buildContext(store, store.getGenerationRecord(turn.generationId)!, model, connection, new AbortController().signal);
+  expect(built.metadata.estimatedInputTokens).toBeLessThanOrEqual(1800);
+  // Every surviving toolCall must remain a valid JSON object paired with its toolResult.
+  expect(() => prepareMessages({
+    connection, modelKey: model.modelKey, systemPrompt: built.systemPrompt,
+    messages: built.messages, settings: store.getGenerationRecord(turn.generationId)!.settings,
+    capabilities: model.capabilities, requestContext: providerRequestContext(store.getGenerationRecord(turn.generationId)!, "test"), signal: new AbortController().signal
+  })).not.toThrow();
+  expect(built.messages.some((m) => m.role === "tool" && m.toolResults?.some((r) => r.content.includes("wrote f-5.ts")))).toBe(true);
+  store.close();
+});
+
+it("detects provider context-overflow errors across Anthropic, OpenAI, Gemini, and HTTP 413", () => {
+  expect(isContextOverflowError(new Error("prompt is too long: 215000 tokens > 200000 maximum"))).toBe(true);
+  expect(isContextOverflowError(Object.assign(new Error("too long"), { code: "context_length_exceeded" }))).toBe(true);
+  expect(isContextOverflowError(new Error("This model's maximum context length is 128000 tokens"))).toBe(true);
+  expect(isContextOverflowError(new Error("The input token count exceeds the maximum number of tokens allowed"))).toBe(true);
+  expect(isContextOverflowError(Object.assign(new Error("Payload Too Large"), { status: 413 }))).toBe(true);
+  expect(isContextOverflowError(new Error("rate limit exceeded"))).toBe(false);
 });

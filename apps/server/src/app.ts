@@ -49,6 +49,7 @@ import {
   sendMessageSchema,
   steerQueueSchema,
   startConversationSchema,
+  continueGenerationInputSchema,
   toolApprovalInputSchema,
   toolSettingsInputSchema,
   serviceSettingsInputSchema,
@@ -1360,6 +1361,33 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const ok = runner.cancel(request.params.id);
     return { ok, status: store.getGeneration(request.params.id)?.status === "stopped" ? "stopped" : ok ? "stopping" : generation.status };
   });
+  app.post<{ Params: { id: string } }>("/api/generations/:id/continue", async (request) => {
+    const value = continueGenerationInputSchema.parse(request.body ?? { action: "continue" });
+    const generation = store.getGeneration(request.params.id);
+    if (!generation) throw withMessage(new StoreError("generation_not_found", "生成不存在"), "error.generation_not_found");
+    if (generation.status !== "waiting-continue") {
+      throw withMessage(new StoreError("generation_not_waiting_continue", "生成当前不在等待继续状态"), "error.the_generation_is_not_waiting_to_continue");
+    }
+    if (value.action === "stop") {
+      runner.finishWaitingContinue(generation.id);
+      return { ok: true, generationId: generation.id, status: "completed" as const, resumed: false, maxToolRounds: null };
+    }
+    const record = store.getGenerationRecord(generation.id)!;
+    const calls = store.listToolCalls(generation.id);
+    const currentSteps = calls.length ? Math.floor(Math.max(...calls.map((call) => call.index)) / 1000) + 1 : 0;
+    let nextMaxRounds = record.agentSnapshot.execution.maxToolRounds;
+    if (value.action === "unlimited") {
+      nextMaxRounds = null;
+      store.updateGenerationMaxToolRounds(generation.id, null);
+    } else if (nextMaxRounds !== null) {
+      const add = value.additionalRounds ?? 32;
+      nextMaxRounds = Math.min(10_000, Math.max(currentSteps, nextMaxRounds) + add);
+      store.updateGenerationMaxToolRounds(generation.id, nextMaxRounds);
+    }
+    publishGenerationState(store, eventHub, generation.id);
+    runner.start(generation.id);
+    return { ok: true, generationId: generation.id, status: "running" as const, resumed: true, maxToolRounds: nextMaxRounds };
+  });
   app.post<{ Params: { id: string } }>("/api/tool-calls/:id/approval", async (request) => {
     const value = toolApprovalInputSchema.parse(request.body);
     const call = store.getToolCall(request.params.id);
@@ -1484,7 +1512,7 @@ function sendFileAsset(
 }
 
 function isStreamEnd(status: string): boolean {
-  return ["waiting-approval", "completed", "stopped", "failed", "interrupted"].includes(status);
+  return ["waiting-approval", "waiting-continue", "completed", "stopped", "failed", "interrupted"].includes(status);
 }
 
 class AuthHttpError extends Error {

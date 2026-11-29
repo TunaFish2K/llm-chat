@@ -330,6 +330,7 @@ function getSTATUS_LABELS(): Record<string, string> { return {
   queued: t("index.queued"),
   running: t("index.running"),
   "waiting-approval": t("index.waiting_for_approval"),
+  "waiting-continue": t("index.waiting_to_continue"),
   completed: t("index.completed"),
   stopped: t("index.stopped"),
   failed: t("index.failed"),
@@ -345,7 +346,7 @@ export function statusLabel(status: string): string {
 export function statusKind(status: string): "ok" | "warn" | "err" | "accent" {
   if (status === "completed") return "ok";
   if (status === "failed" || status === "timed_out" || status === "interrupted") return "err";
-  if (status === "stopped" || status === "waiting-approval") return "warn";
+  if (status === "stopped" || status === "waiting-approval" || status === "waiting-continue") return "warn";
   return "accent";
 }
 

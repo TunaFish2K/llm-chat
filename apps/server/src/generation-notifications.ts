@@ -20,7 +20,7 @@ export function generationNotificationState(store: Store, id: string): Generatio
 }
 
 export function activeGenerationNotifications(store: Store): GenerationNotificationState[] {
-  return store.sqlite.prepare("SELECT id FROM generations WHERE status IN ('queued', 'running', 'waiting-approval')").all()
+  return store.sqlite.prepare("SELECT id FROM generations WHERE status IN ('queued', 'running', 'waiting-approval', 'waiting-continue')").all()
     .flatMap((row) => { const state = generationNotificationState(store, String(row.id)); return state ? [state] : []; });
 }
 

@@ -26,10 +26,25 @@ export interface ConnectionRecord extends ConnectionDto {
 }
 
 export interface ContextGenerationStep extends ProviderMessage {
+  stepIndex?: number;
   imageAssets?: ImageAssetDto[];
 }
 
+export interface GenerationStepCompactionRecord {
+  id: string;
+  generationId: string;
+  throughStepIndex: number;
+  text: string;
+  connectionId: string;
+  modelKey: string;
+  usage: import("@llm-chat/contracts").UsageDto;
+  compactionCount: number;
+  createdAt: number;
+}
+
 export interface ContextMessageRecord {
+  generationId?: string;
+  stepCompaction?: GenerationStepCompactionRecord;
   steps?: ContextGenerationStep[];
   messageId: string;
   ordinal: number;

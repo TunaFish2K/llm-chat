@@ -44,7 +44,7 @@ export function defaultAgentInput(name: string): AgentInput {
       generation: {},
       tools: { defaultEnabled: true, overrides: {}, directOverrides: {}, approvalOverrides: {} },
       enabledSkillIds: [],
-      maxToolRounds: 32,
+      maxToolRounds: null,
       maxBackgroundTasks: 2,
       taskLogLimitBytes: 64 * 1024 * 1024
     },

@@ -2,7 +2,7 @@ import type { AppEvent, GenerationDto, GenerationNotificationState } from "@llm-
 import { generationNotices } from "./notification-protocol";
 
 type State = GenerationNotificationState;
-const active = (state: State) => ["queued", "running", "waiting-approval"].includes(state.status);
+const active = (state: State) => ["queued", "running", "waiting-approval", "waiting-continue"].includes(state.status);
 
 export class NotificationTracker {
   private sourceId = "";

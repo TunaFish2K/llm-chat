@@ -50,14 +50,14 @@ describe("contract schemas", () => {
     expect(executionEnvironmentSchema.parse({ type: "host", sandbox: true })).toEqual({ type: "host", sandbox: true });
     expect(agentExecutionConfigSchema.parse({
       modelId: null, contextPolicy: "trim", reasoningEffort: "none", tools: {}
-    }).maxToolRounds).toBe(64);
+    }).maxToolRounds).toBeNull();
   });
 
   it("accepts every public enum member and rejects unknown values", () => {
     const cases = [
       [protocolSchema, ["openai-responses", "openai-chat", "anthropic-messages"]],
       [contextPolicySchema, ["auto", "trim", "summarize", "full"]],
-      [generationStatusSchema, ["queued", "running", "waiting-approval", "completed", "stopped", "failed", "interrupted"]],
+      [generationStatusSchema, ["queued", "running", "waiting-approval", "waiting-continue", "completed", "stopped", "failed", "interrupted"]],
       [blockTypeSchema, ["text", "reasoning", "refusal", "unsupported"]],
       [reasoningEffortSchema, ["none", "low", "medium", "high", "xhigh", "max"]],
       [toolApprovalStateSchema, ["auto", "pending", "approved", "denied", "running", "completed", "failed"]]

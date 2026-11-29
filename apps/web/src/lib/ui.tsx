@@ -159,6 +159,7 @@ function getSTATUS_LABELS(): Record<string, string> { return {
   queued: t("index.queued"),
   running: t("index.running"),
   "waiting-approval": t("index.waiting_for_approval"),
+  "waiting-continue": t("index.waiting_to_continue"),
   completed: t("index.completed"),
   stopped: t("index.stopped"),
   failed: t("index.failed"),
@@ -178,7 +179,7 @@ export function StatusTag({ status }: { status: string }) {
       ? "ok"
       : status === "failed" || status === "timed_out" || status === "interrupted"
         ? "err"
-        : status === "stopped" || status === "waiting-approval"
+        : status === "stopped" || status === "waiting-approval" || status === "waiting-continue"
           ? "warn"
           : "accent";
   return <span className={`tag ${kind}`}>{statusLabel(status)}</span>;

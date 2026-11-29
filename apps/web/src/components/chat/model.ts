@@ -32,30 +32,41 @@ export interface ComposerMessageState {
   messageCount: number;
   active: { id: string; status: GenerationDto["status"] } | null;
   pendingApprovals: { messageId: string; generationId: string; call: ToolCallDto }[];
+  pausedContinue: { messageId: string; generationId: string; stopReason: string | null; stepCount: number } | null;
 }
 
 /** Text deltas do not change any of the composer's controls. */
 export function createComposerMessageSelector(isActive: (status: string) => boolean) {
   let previousMessages: MessageDto[] | undefined;
-  let previous: ComposerMessageState = { messageCount: 0, active: null, pendingApprovals: [] };
+  let previous: ComposerMessageState = { messageCount: 0, active: null, pendingApprovals: [], pausedContinue: null };
   return (messages: MessageDto[]): ComposerMessageState => {
     if (messages === previousMessages) return previous;
     previousMessages = messages;
     let active: ComposerMessageState["active"] = null;
+    let pausedContinue: ComposerMessageState["pausedContinue"] = null;
     const pendingApprovals: ComposerMessageState["pendingApprovals"] = [];
     for (const message of messages) for (const generation of message.generations) {
       if (!active && isActive(generation.status)) active = { id: generation.id, status: generation.status };
+      if (!pausedContinue && generation.status === "waiting-continue") {
+        const stepCount = generation.toolCalls.length
+          ? Math.floor(Math.max(...generation.toolCalls.map((call) => call.index)) / 1000) + 1
+          : 0;
+        pausedContinue = { messageId: message.id, generationId: generation.id, stopReason: generation.stopReason, stepCount };
+      }
       for (const call of generation.toolCalls) if (call.approvalState === "pending") {
         pendingApprovals.push({ messageId: message.id, generationId: generation.id, call });
       }
     }
     pendingApprovals.sort((a, b) => a.call.index - b.call.index);
     if (previous.messageCount === messages.length && previous.active?.id === active?.id && previous.active?.status === active?.status
+      && previous.pausedContinue?.generationId === pausedContinue?.generationId
+      && previous.pausedContinue?.stopReason === pausedContinue?.stopReason
+      && previous.pausedContinue?.stepCount === pausedContinue?.stepCount
       && previous.pendingApprovals.length === pendingApprovals.length && pendingApprovals.every((item, index) => {
         const old = previous.pendingApprovals[index]!;
         return old.messageId === item.messageId && old.generationId === item.generationId && old.call === item.call;
       })) return previous;
-    return previous = { messageCount: messages.length, active, pendingApprovals };
+    return previous = { messageCount: messages.length, active, pendingApprovals, pausedContinue };
   };
 }
 

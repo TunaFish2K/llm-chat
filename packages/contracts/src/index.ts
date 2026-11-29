@@ -178,6 +178,7 @@ export const generationStatusSchema = z.enum([
   "queued",
   "running",
   "waiting-approval",
+  "waiting-continue",
   "completed",
   "stopped",
   "failed",
@@ -738,7 +739,7 @@ export const agentExecutionConfigSchema = z.object({
   generation: generationOverridesSchema.default({}),
   tools: toolPolicySchema,
   enabledSkillIds: z.array(z.string().min(1).max(200)).max(500).default([]),
-  maxToolRounds: z.number().int().positive().max(10_000).nullable().default(64),
+  maxToolRounds: z.number().int().positive().max(10_000).nullable().default(null),
   maxBackgroundTasks: z.number().int().nonnegative().max(1_000).nullable().default(2),
   taskLogLimitBytes: z.number().int().positive().max(10 * 1024 * 1024 * 1024).nullable().default(64 * 1024 * 1024)
 });
@@ -1136,6 +1137,10 @@ export interface GenerationDto {
     summaryUsed: boolean;
     summaryId?: string | null;
     fallbackReason?: string | null;
+    compactedSteps?: number;
+    compactedThroughStep?: number | null;
+    compactionCount?: number;
+    prunedSteps?: number;
   } | null;
   createdAt: number;
   completedAt: number | null;
@@ -1301,10 +1306,17 @@ export type GenerationEvent =
   /** `block.content` holds only the text after `offset`; the client appends it to what it has. */
   | { type: "block-append"; generationId: string; block: GenerationBlockDto; offset: number }
   | { type: "usage"; generationId: string; usage: UsageDto }
+  | { type: "context"; generationId: string; context: NonNullable<GenerationDto["context"]> }
   | { type: "tool-call"; generationId: string; toolCall: ToolCallDto }
   | { type: "vision-analysis"; generationId: string; analysis: VisionAnalysisDto }
   | { type: "status"; generationId: string; status: GenerationStatus; stopReason?: string }
   | { type: "error"; generationId: string; code: string; message: string; i18n?: LocalizedMessage };
+
+export const continueGenerationInputSchema = z.object({
+  action: z.enum(["continue", "unlimited", "stop"]),
+  additionalRounds: z.number().int().positive().max(10_000).optional()
+});
+export type ContinueGenerationInput = z.infer<typeof continueGenerationInputSchema>;
 
 export const apiErrorSchema = z.object({
   error: z.object({

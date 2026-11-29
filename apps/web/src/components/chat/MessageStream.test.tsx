@@ -48,6 +48,23 @@ describe("reply processing disclosure", () => {
     expect(screen.getByText("处理已停止")).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("Command failed");
   });
+
+  it("displays a subtle mid-run compaction pill when earlier steps were compacted", () => {
+    render(reply(makeGeneration({
+      blocks: [{ ...answer, complete: true }],
+      context: {
+        policy: "auto",
+        strategy: "summary",
+        omittedMessages: 0,
+        estimatedInputTokens: 12000,
+        summaryUsed: true,
+        compactedSteps: 18,
+        compactedThroughStep: 17,
+        compactionCount: 1
+      }
+    })));
+    expect(screen.getByText("已压缩前 18 步上下文")).toBeVisible();
+  });
 });
 
 describe("inline image jobs", () => {

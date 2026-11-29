@@ -102,7 +102,7 @@ export const Composer = memo(function Composer({
   const models = useStore(appStore, (state) => state.models);
   const connections = useStore(appStore, (state) => state.connections);
   const selectMessages = useMemo(() => createComposerMessageSelector(isGenerationActive), [conversation?.id]);
-  const { messageCount, active, pendingApprovals } = useStore(appStore, (state) =>
+  const { messageCount, active, pendingApprovals, pausedContinue } = useStore(appStore, (state) =>
     selectMessages(conversation ? state.messages[conversation.id] ?? EMPTY_MESSAGES : EMPTY_MESSAGES)
   );
 
@@ -210,7 +210,7 @@ export const Composer = memo(function Composer({
     }
   }, [isNew, effectiveAgent?.id, greetingIndex, greetings.length]);
 
-  const generating = Boolean(active && active.status !== "waiting-approval");
+  const generating = Boolean(active && active.status !== "waiting-approval" && active.status !== "waiting-continue");
   const stopGeneration = useCancelGeneration(conversation?.id ?? "", active?.id ?? "");
   useEscapeAction(generating, () => void stopGeneration.cancel());
   useEffect(() => {
@@ -634,6 +634,12 @@ export const Composer = memo(function Composer({
               count={pendingApprovals.length}
               onInspect={onInspect}
             />
+          ) : pausedContinue && conversation ? (
+            <ContinueCard
+              conversationId={conversation.id}
+              item={pausedContinue}
+              onInspect={onInspect}
+            />
           ) : null}
             <>
               <div className="composer-input-area" ref={inputAreaRef}>
@@ -897,6 +903,79 @@ function ApprovalCard({
             <Button onClick={() => setDenying(true)} disabled={busy}>{t("Composer.reject")}</Button>
             <Button variant="primary" onClick={() => void resolve(true)} disabled={busy}>{t("Composer.allow")}</Button>
           </>
+        )}
+      </footer>
+    </section>
+  );
+}
+
+function ContinueCard({
+  conversationId,
+  item,
+  onInspect
+}: {
+  conversationId: string;
+  item: NonNullable<ComposerMessageState["pausedContinue"]>;
+  onInspect: (target: InspectionTarget) => void;
+}) {
+  useLocale();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useErrorState(null);
+  const isRoundLimit = item.stopReason === "max_tool_rounds";
+  const description = item.stopReason === "doom_loop"
+    ? t("Composer.continue_reason_doom_loop")
+    : item.stopReason === "stalled_failures"
+      ? t("Composer.continue_reason_stalled_failures")
+      : t("Composer.continue_reason_max_rounds", { value1: item.stepCount });
+
+  const act = async (action: "continue" | "unlimited" | "stop", additionalRounds?: number) => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await endpoints.continueGeneration(conversationId, item.generationId, {
+        action,
+        ...(additionalRounds !== undefined ? { additionalRounds } : {})
+      });
+      void loadMessages(conversationId).catch(toastError);
+      if (result.resumed) restartGenerationTracking(conversationId, item.messageId, result.generationId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause : t("Composer.continue_failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="approval-card continue-card" aria-label={t("Composer.run_paused")}>
+      <header>
+        <Gauge size={17} aria-hidden="true" />
+        <div>
+          <strong>{t("Composer.run_paused")}</strong>
+          <span>{description}</span>
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          onClick={() => onInspect({ kind: "generation", messageId: item.messageId, generationId: item.generationId })}
+          aria-label={t("MessageStream.inspect_generation")}
+        >
+          <Settings2 size={15} />
+        </button>
+      </header>
+      {error ? <p className="inline-error" role="alert">{error}</p> : null}
+      <footer>
+        <Button onClick={() => void act("stop")} disabled={busy}>{t("Composer.finish_run")}</Button>
+        {isRoundLimit ? (
+          <>
+            <Button onClick={() => void act("unlimited")} disabled={busy}>{t("Composer.continue_run_unlimited")}</Button>
+            <Button variant="primary" onClick={() => void act("continue", 32)} disabled={busy}>
+              {t("Composer.continue_run_plus", { value1: 32 })}
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" onClick={() => void act("continue")} disabled={busy}>
+            {t("Composer.continue_run")}
+          </Button>
         )}
       </footer>
     </section>

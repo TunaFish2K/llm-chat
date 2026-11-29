@@ -642,11 +642,12 @@ function ExecutionTab({ agent, mutate }: { agent: AgentDto; mutate: (fn: (draft:
       <div className="card">
         <h3>{t("AgentEditorView.execution_limits")}</h3>
         <div className="grid-2">
-          <Field label={t("AgentEditorView.maximum_tool_rounds")}>
+          <Field label={t("AgentEditorView.maximum_tool_rounds")} hint={t("AgentEditorView.maximum_tool_rounds_hint")}>
             <input
               className="input"
               type="number"
               min={1}
+              placeholder={t("AgentEditorView.maximum_tool_rounds_placeholder")}
               aria-label={t("AgentEditorView.maximum_tool_rounds")}
               value={execution.maxToolRounds ?? ""}
               onChange={(event) =>

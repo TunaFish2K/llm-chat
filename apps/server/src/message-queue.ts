@@ -70,7 +70,7 @@ export class MessageQueue {
             continue;
           }
         }
-        if (generation && ["running", "waiting-approval"].includes(generation.status)) return;
+        if (generation && ["running", "waiting-approval", "waiting-continue"].includes(generation.status)) return;
         this.store.sqlite.prepare("DELETE FROM queued_messages WHERE id = ?").run(dispatch.id);
         this.changed(conversationId);
       }

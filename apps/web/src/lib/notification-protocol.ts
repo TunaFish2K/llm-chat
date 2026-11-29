@@ -28,6 +28,10 @@ export function generationNotices(sourceId: string, state: GenerationNotificatio
         title: t("notification_protocol.tools_need_approval"), body: t("notification_protocol.total", { value1: (state.conversationTitle), value2: (tools.map((tool) => tool.name).join(locale === "zh-CN" ? "、" : ", ")), value3: (tools.length) }).slice(0, 240) };
     });
   }
+  if (state.status === "waiting-continue") {
+    return [{ ...common, key: `${sourceId}:${state.generationId}:continue:${state.stopReason ?? "pause"}`, kind: "approval",
+      title: t("notification_protocol.run_paused_continue"), body: state.conversationTitle }];
+  }
   const title = state.status === "completed" && state.stopReason !== "steered" ? t("notification_protocol.reply_completed")
     : state.status === "failed" ? t("notification_protocol.generation_failed") : state.status === "interrupted" ? t("notification_protocol.generation_interrupted") : null;
   return title ? [{ ...common, key: `${sourceId}:${state.generationId}:terminal`, kind: "terminal", title, body: state.conversationTitle }] : [];

@@ -1,7 +1,7 @@
 import { DEFAULT_MAX_IMAGE_UPLOAD_MIB, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_ATTACHMENT_BYTES, imageUploadLimits } from "@llm-chat/contracts";
 import { withMessage, errorI18n, type LocalizedMessage } from "@llm-chat/i18n";
 import { StoreError } from "./errors";
-import type { ConnectionRecord, ContextMessageRecord, ContextGenerationStep, GenerationRecord, AgentSnapshot } from "./generation-types";
+import type { ConnectionRecord, ContextMessageRecord, ContextGenerationStep, GenerationRecord, GenerationStepCompactionRecord, AgentSnapshot } from "./generation-types";
 import { DEFAULT_AGENT_SYSTEM_PROMPT, effectiveModelId, resolveGenerationPlan } from "./generation-policy";
 import { repairTerminalToolCalls } from "./database-repair";
 import { migrateOfflineHistory } from "./offline-history";
@@ -260,7 +260,7 @@ function cacheStatements(sqlite: DatabaseSyncType, limit = 256): void {
 function migrate(sqlite: DatabaseSyncType): void {
   const current = Number((sqlite.prepare("PRAGMA user_version").get() as Row).user_version);
   // v40 was previously used for submission receipts; retain those tables when upgrading.
-  if (current > 52) throw withMessage(new Error(`数据库版本 ${current} 高于当前服务支持的版本`), "error.database_version_is_newer_than_this_service_supports", { value1: current });
+  if (current > 53) throw withMessage(new Error(`数据库版本 ${current} 高于当前服务支持的版本`), "error.database_version_is_newer_than_this_service_supports", { value1: current });
   sqlite.exec("BEGIN IMMEDIATE");
   try {
     sqlite.exec(MIGRATION_V1);
@@ -1391,6 +1391,34 @@ function migrate(sqlite: DatabaseSyncType): void {
         PRAGMA user_version = 52;
       `);
     }
+    if (current < 53) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS generation_step_compactions (
+          id TEXT PRIMARY KEY,
+          generation_id TEXT NOT NULL REFERENCES generations(id) ON DELETE CASCADE,
+          through_step_index INTEGER NOT NULL,
+          text TEXT NOT NULL,
+          connection_id TEXT NOT NULL,
+          model_key TEXT NOT NULL,
+          usage_json TEXT NOT NULL DEFAULT '{}',
+          compaction_count INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          UNIQUE(generation_id, through_step_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_generation_step_compactions
+          ON generation_step_compactions(generation_id, through_step_index DESC);
+      `);
+      const agentRows = sqlite.prepare("SELECT id, execution_json FROM agents").all() as Row[];
+      const updateAgent = sqlite.prepare("UPDATE agents SET execution_json = ? WHERE id = ?");
+      for (const row of agentRows) {
+        const exec = parse<Record<string, unknown>>(row.execution_json, {});
+        if (exec.maxToolRounds === 32) {
+          exec.maxToolRounds = null;
+          updateAgent.run(JSON.stringify(exec), String(row.id));
+        }
+      }
+      sqlite.exec("PRAGMA user_version = 53;");
+    }
     sqlite.exec("COMMIT");
   } catch (error) {
     sqlite.exec("ROLLBACK");
@@ -1533,7 +1561,7 @@ export class Store {
         generation: {},
         tools: { defaultEnabled: true, overrides: {}, directOverrides: {}, approvalOverrides: {} },
         enabledSkillIds: [DEFAULT_COMMAND_SKILL_ID, DEFAULT_APP_OPERATOR_SKILL_ID],
-        maxToolRounds: 64,
+        maxToolRounds: null,
         maxBackgroundTasks: 2,
         taskLogLimitBytes: 64 * 1024 * 1024
       };
@@ -3039,7 +3067,7 @@ export class Store {
       const active = this.sqlite.prepare(`
         SELECT 1 FROM messages m JOIN generations g ON g.id = m.active_generation_id
         WHERE m.conversation_id = ? AND m.ordinal <= ?
-          AND g.status IN ('queued', 'running', 'waiting-approval') LIMIT 1
+          AND g.status IN ('queued', 'running', 'waiting-approval', 'waiting-continue') LIMIT 1
       `).get(sourceConversationId, throughOrdinal);
       if (active) throw withMessage(new StoreError("conversation_busy", "分叉范围内仍有生成或工具审批未完成"), "error.the_branch_range_has_an_unfinished_generation_or_tool_approval");
 
@@ -3197,6 +3225,10 @@ export class Store {
           .all(String(generation.id)) as Row[]) {
           this.insertClonedRow("generation_steps", step, { generation_id: activeGenerationId });
         }
+        for (const compaction of this.sqlite.prepare("SELECT * FROM generation_step_compactions WHERE generation_id = ? ORDER BY through_step_index")
+          .all(String(generation.id)) as Row[]) {
+          this.insertClonedRow("generation_step_compactions", compaction, { id: randomUUID(), generation_id: activeGenerationId });
+        }
         for (const analysis of this.sqlite.prepare(`
           SELECT analysis_id, analysis_index, cached
           FROM generation_vision_analyses WHERE generation_id = ? ORDER BY analysis_index
@@ -3214,7 +3246,7 @@ export class Store {
   }
 
   private insertClonedRow(
-    table: "generations" | "generation_blocks" | "generation_tool_calls" | "generation_steps",
+    table: "generations" | "generation_blocks" | "generation_tool_calls" | "generation_steps" | "generation_step_compactions",
     source: Row,
     replacements: Row
   ): void {
@@ -3379,7 +3411,7 @@ export class Store {
   isConversationBusy(conversationId: string): boolean {
     return Boolean(this.sqlite.prepare(`
       SELECT 1 FROM generations g JOIN messages m ON m.id = g.assistant_message_id
-      WHERE m.conversation_id = ? AND g.status IN ('queued', 'running', 'waiting-approval') LIMIT 1
+      WHERE m.conversation_id = ? AND g.status IN ('queued', 'running', 'waiting-approval', 'waiting-continue') LIMIT 1
     `).get(conversationId));
   }
 
@@ -3610,15 +3642,30 @@ export class Store {
     this.sqlite.prepare("UPDATE generations SET agent_snapshot_json = ? WHERE id = ?").run(json(snapshot), id);
   }
 
+  updateGenerationMaxToolRounds(id: string, maxToolRounds: number | null): GenerationRecord | undefined {
+    const record = this.getGenerationRecord(id);
+    if (!record) return undefined;
+    const nextSnapshot: AgentSnapshot = {
+      ...record.agentSnapshot,
+      execution: { ...record.agentSnapshot.execution, maxToolRounds }
+    };
+    this.sqlite.prepare("UPDATE generations SET agent_snapshot_json = ? WHERE id = ?").run(json(nextSnapshot), id);
+    return this.getGenerationRecord(id);
+  }
+
   setGenerationRunning(id: string): void {
     this.sqlite.prepare(`
-      UPDATE generations SET status = 'running', started_at = COALESCE(started_at, ?), completed_at = NULL
-      WHERE id = ? AND status IN ('queued', 'waiting-approval')
+      UPDATE generations SET status = 'running', stop_reason = NULL, started_at = COALESCE(started_at, ?), completed_at = NULL
+      WHERE id = ? AND status IN ('queued', 'waiting-approval', 'waiting-continue')
     `).run(Date.now(), id);
   }
 
   setGenerationWaitingApproval(id: string): void {
     this.sqlite.prepare("UPDATE generations SET status = 'waiting-approval' WHERE id = ?").run(id);
+  }
+
+  setGenerationWaitingContinue(id: string, stopReason: string): void {
+    this.sqlite.prepare("UPDATE generations SET status = 'waiting-continue', stop_reason = ? WHERE id = ?").run(stopReason, id);
   }
 
   upsertToolCall(
@@ -3682,6 +3729,7 @@ export class Store {
       const text = stepBlocks.filter((block) => block.type === "text" || block.type === "refusal")
         .map((block) => String(block.content)).join("");
       if (text || stepCalls.length || context) messages.push({
+        stepIndex: index,
         role: "assistant", text,
         ...(stepCalls.length ? { toolCalls: stepCalls.map((call) => ({ id: call.providerId ?? call.id, name: call.name, arguments: call.arguments })) } : {}),
         ...(context ? { providerPayload: parse(context, undefined) } : {}),
@@ -3695,7 +3743,7 @@ export class Store {
         ...(call.error ? { isError: true } : {})
       }));
       const imageAssets = stepCalls.flatMap((call) => this.toolCallImages(call.id));
-      if (results.length) messages.push({ role: "tool", text: "", toolResults: results,
+      if (results.length) messages.push({ stepIndex: index, role: "tool", text: "", toolResults: results,
         ...(imageAssets.length ? { imageAssets } : {}) });
     }
     return messages;
@@ -3706,7 +3754,10 @@ export class Store {
       .get(generationId) as Row | undefined;
     if (!row) return undefined;
     const steps = this.currentGenerationMessages(generationId);
+    const stepCompaction = this.getLatestGenerationCompaction(generationId);
     return {
+      generationId,
+      ...(stepCompaction ? { stepCompaction } : {}),
       messageId: String(row.id), ordinal: Number(row.ordinal), role: "assistant",
       text: steps.filter((step) => step.role === "assistant").map((step) => step.text).join(""), steps,
       images: [...steps.flatMap((step) => step.imageAssets ?? []), ...this.messageImages(String(row.id))],
@@ -3915,6 +3966,60 @@ export class Store {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, input.conversationId, input.throughOrdinal, input.fingerprint, input.text, input.connectionId, input.modelKey, json(input.usage), Date.now());
     return id;
+  }
+
+  getLatestGenerationCompaction(generationId: string): GenerationStepCompactionRecord | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT * FROM generation_step_compactions
+      WHERE generation_id = ?
+      ORDER BY through_step_index DESC, created_at DESC, rowid DESC LIMIT 1
+    `).get(generationId) as Row | undefined;
+    return row ? {
+      id: String(row.id),
+      generationId: String(row.generation_id),
+      throughStepIndex: Number(row.through_step_index),
+      text: String(row.text),
+      connectionId: String(row.connection_id),
+      modelKey: String(row.model_key),
+      usage: parse(row.usage_json, {}),
+      compactionCount: Number(row.compaction_count ?? 1),
+      createdAt: Number(row.created_at)
+    } : undefined;
+  }
+
+  saveGenerationCompaction(input: {
+    generationId: string;
+    throughStepIndex: number;
+    text: string;
+    connectionId: string;
+    modelKey: string;
+    usage: UsageDto;
+    compactionCount?: number;
+  }): GenerationStepCompactionRecord {
+    const existing = this.getLatestGenerationCompaction(input.generationId);
+    const id = randomUUID();
+    const createdAt = Date.now();
+    const compactionCount = input.compactionCount ?? ((existing?.compactionCount ?? 0) + 1);
+    this.sqlite.prepare(`
+      INSERT INTO generation_step_compactions
+        (id, generation_id, through_step_index, text, connection_id, model_key, usage_json, compaction_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(generation_id, through_step_index) DO UPDATE SET
+        id = excluded.id, text = excluded.text, connection_id = excluded.connection_id,
+        model_key = excluded.model_key, usage_json = excluded.usage_json,
+        compaction_count = excluded.compaction_count, created_at = excluded.created_at
+    `).run(id, input.generationId, input.throughStepIndex, input.text, input.connectionId, input.modelKey, json(input.usage), compactionCount, createdAt);
+    return {
+      id,
+      generationId: input.generationId,
+      throughStepIndex: input.throughStepIndex,
+      text: input.text,
+      connectionId: input.connectionId,
+      modelKey: input.modelKey,
+      usage: input.usage,
+      compactionCount,
+      createdAt
+    };
   }
 
   private transaction<T>(action: () => T): T {

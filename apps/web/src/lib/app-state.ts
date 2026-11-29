@@ -563,7 +563,7 @@ export function acceptSubmission(value: import("@llm-chat/contracts").Submission
 }
 
 export function isGenerationActive(status: string): boolean {
-  return status === "queued" || status === "running" || status === "waiting-approval";
+  return status === "queued" || status === "running" || status === "waiting-approval" || status === "waiting-continue";
 }
 
 const generationStreams = new Map<string, Subscription>();
@@ -646,6 +646,8 @@ async function handleGenerationEvent(
   const next: GenerationDto = { ...withBlocks(generation, generationBlocks.take(generationId)) };
   if (event.type === "usage") {
     next.usage = event.usage;
+  } else if (event.type === "context") {
+    next.context = event.context;
   } else if (event.type === "tool-call") {
     const calls = [...next.toolCalls];
     const index = calls.findIndex((call) => call.id === event.toolCall.id);
@@ -682,7 +684,7 @@ async function handleGenerationEvent(
 }
 
 function generationStreamEnded(status: string): boolean {
-  return status === "waiting-approval" || !isGenerationActive(status);
+  return status === "waiting-approval" || status === "waiting-continue" || !isGenerationActive(status);
 }
 
 function closeGenerationStream(generationId: string): void {

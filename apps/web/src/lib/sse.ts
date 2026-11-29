@@ -48,14 +48,14 @@ export function subscribeGeneration(
     const current = eventSource(`/api/generations/${generationId}/events`);
     source = current;
     let terminal = false;
-    const types = ["snapshot", "block-delta", "block-append", "usage", "tool-call", "vision-analysis", "status", "error"] as const;
+    const types = ["snapshot", "block-delta", "block-append", "usage", "context", "tool-call", "vision-analysis", "status", "error"] as const;
     for (const type of types) {
       source.addEventListener(type, (raw) => {
         // Native connection errors have no data; only named SSE messages carry JSON.
         if (closed || source !== current || !(raw instanceof MessageEvent)) return;
         const event = JSON.parse((raw as MessageEvent).data as string) as GenerationEvent;
         const status = event.type === "status" ? event.status : event.type === "snapshot" ? event.generation.status : undefined;
-        if (status && ["waiting-approval", "completed", "stopped", "failed", "interrupted"].includes(status)) {
+        if (status && ["waiting-approval", "waiting-continue", "completed", "stopped", "failed", "interrupted"].includes(status)) {
           terminal = true;
         }
         onEvent(event);

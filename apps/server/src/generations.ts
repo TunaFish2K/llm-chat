@@ -13,7 +13,7 @@ import {
   type ProviderConnection,
   type ProviderEvent
 } from "@llm-chat/providers";
-import { buildContext, ContextError, type ContextRequestOptions, type BuiltContext } from "./context";
+import { buildContext, ContextError, isContextOverflowError, type ContextRequestOptions, type BuiltContext } from "./context";
 import type { Store } from "./database";
 import type { GenerationRecord } from "./generation-types";
 import { StoreError } from "./errors";
@@ -33,6 +33,11 @@ const CONCURRENCY_SAFE_READONLY_TOOLS = new Set<string>([
   "conversation_search"
 ]);
 const MAX_PARALLEL_READONLY_TOOLS = 6;
+const MAX_OVERFLOW_RETRIES = 2;
+const DOOM_LOOP_NUDGE_STREAK = 3;
+const DOOM_LOOP_PAUSE_STREAK = 5;
+const STALLED_FAILURE_PAUSE_STREAK = 12;
+const POLLING_TOOLS = new Set(["background_status", "background_read", "background_wait", "background_list"]);
 const MAX_CONSECUTIVE_FAILED_STEPS = 6;
 import type { PreparedImage, PreparedImages } from "./vision";
 import { providerRequestContext } from "./provider-context";
@@ -113,7 +118,7 @@ export class GenerationRunner {
     if (this.jobs.has(generationId)) return;
     const record = this.store.getGenerationRecord(generationId);
     if (!record) throw new Error("Generation not found");
-    if (record.status !== "queued" && record.status !== "waiting-approval") return;
+    if (record.status !== "queued" && record.status !== "waiting-approval" && record.status !== "waiting-continue") return;
     const job: LiveJob = {
       controller: new AbortController(),
       subscribers: new Set(),
@@ -161,7 +166,7 @@ export class GenerationRunner {
       return true;
     }
     const record = this.store.getGenerationRecord(generationId);
-    if (record?.status !== "waiting-approval" && record?.status !== "queued") return false;
+    if (record?.status !== "waiting-approval" && record?.status !== "waiting-continue" && record?.status !== "queued") return false;
     for (const call of this.store.listToolCalls(generationId).filter((item) => item.approvalState === "pending")) {
       this.store.updateToolCall(call.id, {
         approvalState: "denied",
@@ -171,6 +176,17 @@ export class GenerationRunner {
     }
     this.store.finishGeneration(generationId, "stopped", { stopReason: "cancelled" });
     this.emitStatus(generationId, "stopped", "cancelled");
+    if (!this.closing) this.dependencies.onSettled?.(record.conversationId);
+    return true;
+  }
+
+  finishWaitingContinue(generationId: string): boolean {
+    const generation = this.store.getGeneration(generationId);
+    const record = this.store.getGenerationRecord(generationId);
+    if (!generation || !record || generation.status !== "waiting-continue") return false;
+    const reason = generation.stopReason ?? "max_tool_rounds";
+    this.store.finishGeneration(generationId, "completed", { stopReason: reason });
+    this.emitStatus(generationId, "completed", reason);
     if (!this.closing) this.dependencies.onSettled?.(record.conversationId);
     return true;
   }
@@ -289,6 +305,8 @@ export class GenerationRunner {
 
       const maxToolRounds = record.agentSnapshot.execution.maxToolRounds;
       let consecutiveFailedSteps = 0;
+      let lastOutcomeSignature: string | null = null;
+      let repeatedOutcomeCount = 0;
       const runModelStep = async (
         currentStepIndex: number,
         stepTools: ReturnType<typeof exposedToolMap>,
@@ -298,101 +316,132 @@ export class GenerationRunner {
         const preparedImages = await this.dependencies.prepareImages(this.store, record, model, job.controller.signal,
           (analysis) => this.emit(generationId, { type: "vision-analysis", generationId, analysis }), preparedImageCache);
         job.controller.signal.throwIfAborted();
-        const context = await this.dependencies.buildContext(this.store, record, model, connection, job.controller.signal,
-          preparedImages, {
-            tools,
-            additionalSystemPrompt: [memoryPrompt, this.dependencies.runtimePrompt(this.store, record), extraSystemPrompt].filter(Boolean).join("\n\n")
-          });
-        job.controller.signal.throwIfAborted();
-        this.store.setGenerationContext(generationId, context.metadata);
-        let completed = false;
-        let hasOutput = false;
-        const calls: Array<{ id: string; name: string; arguments: string }> = [];
-        let providerContext: unknown;
-        let stopReason = "stop";
-        let stepUsage: UsageDto = {};
-        const request: GenerateRequest = {
-          connection,
-          modelKey: record.modelKey,
-          systemPrompt: context.systemPrompt,
-          postHistoryInstructions: context.postHistoryInstructions ?? "",
-          messages: context.messages,
-          tools,
-          settings: record.settings,
-          capabilities: model.capabilities,
-          requestContext: providerRequestContext(record, `step-${currentStepIndex}`),
-          signal: job.controller.signal
-        };
-        request.messages = prepareMessages(request);
-        for await (const event of this.dependencies.stream(record.protocol, request)) {
-          job.controller.signal.throwIfAborted();
-          if (event.type === "block") {
-            if ((event.blockType === "text" || event.blockType === "refusal") && event.content.trim()) hasOutput = true;
-            const blockIndex = currentStepIndex * 1000 + event.index;
-            pendingBlocks.set(blockIndex, {
-              type: event.blockType,
-              content: event.content,
-              complete: event.complete,
-              ...(event.providerPayload !== undefined ? { providerPayload: event.providerPayload } : {})
+
+        let budgetOverride: number | undefined;
+        let forceMidRunCompaction = false;
+        let lastEstimatedTokens = 0;
+
+        for (let overflowAttempt = 0; ; overflowAttempt += 1) {
+          const context = await this.dependencies.buildContext(this.store, record, model, connection, job.controller.signal,
+            preparedImages, {
+              tools,
+              additionalSystemPrompt: [memoryPrompt, this.dependencies.runtimePrompt(this.store, record), extraSystemPrompt].filter(Boolean).join("\n\n"),
+              ...(budgetOverride !== undefined ? { budgetOverride } : {}),
+              ...(forceMidRunCompaction ? { forceMidRunCompaction: true } : {})
             });
-            const delta: Extract<GenerationEvent, { type: "block-delta" }> = {
-              type: "block-delta",
-              generationId,
-              block: {
-                id: `${generationId}:${blockIndex}`,
-                index: blockIndex,
-                stepIndex: currentStepIndex,
-                type: event.blockType,
-                content: event.content,
-                complete: event.complete
+          job.controller.signal.throwIfAborted();
+          lastEstimatedTokens = context.metadata.estimatedInputTokens;
+          this.store.setGenerationContext(generationId, context.metadata);
+          this.emit(generationId, { type: "context", generationId, context: context.metadata });
+          let completed = false;
+          let hasOutput = false;
+          let emittedAny = false;
+          const calls: Array<{ id: string; name: string; arguments: string }> = [];
+          let providerContext: unknown;
+          let stopReason = "stop";
+          let stepUsage: UsageDto = {};
+          const request: GenerateRequest = {
+            connection,
+            modelKey: record.modelKey,
+            systemPrompt: context.systemPrompt,
+            postHistoryInstructions: context.postHistoryInstructions ?? "",
+            messages: context.messages,
+            tools,
+            settings: record.settings,
+            capabilities: model.capabilities,
+            requestContext: providerRequestContext(record, `step-${currentStepIndex}`),
+            signal: job.controller.signal
+          };
+          request.messages = prepareMessages(request);
+          try {
+            for await (const event of this.dependencies.stream(record.protocol, request)) {
+              job.controller.signal.throwIfAborted();
+              if (event.type === "block") {
+                emittedAny = true;
+                if ((event.blockType === "text" || event.blockType === "refusal") && event.content.trim()) hasOutput = true;
+                const blockIndex = currentStepIndex * 1000 + event.index;
+                pendingBlocks.set(blockIndex, {
+                  type: event.blockType,
+                  content: event.content,
+                  complete: event.complete,
+                  ...(event.providerPayload !== undefined ? { providerPayload: event.providerPayload } : {})
+                });
+                const delta: Extract<GenerationEvent, { type: "block-delta" }> = {
+                  type: "block-delta",
+                  generationId,
+                  block: {
+                    id: `${generationId}:${blockIndex}`,
+                    index: blockIndex,
+                    stepIndex: currentStepIndex,
+                    type: event.blockType,
+                    content: event.content,
+                    complete: event.complete
+                  }
+                };
+                job.latestBlocks.set(blockIndex, delta);
+                const previous = streamed.get(blockIndex);
+                streamed.set(blockIndex, { type: event.blockType, content: event.content });
+                if (previous && !event.complete && previous.type === event.blockType && extends_(previous.content, event.content)) {
+                  this.emit(generationId, {
+                    type: "block-append",
+                    generationId,
+                    block: { ...delta.block, content: event.content.slice(previous.content.length) },
+                    offset: previous.content.length
+                  });
+                } else {
+                  this.emit(generationId, delta);
+                }
+                scheduleFlush();
+              } else if (event.type === "tool-call") {
+                emittedAny = true;
+                calls.push(event.call);
+              } else if (event.type === "image") {
+                emittedAny = true;
+                if (event.dataBase64) hasOutput = true;
+                if (!this.dependencies.imageService) throw withMessage(new Error("图片服务不可用"), "error.image_service_unavailable");
+                const asset = await this.dependencies.imageService.importGeneratedBytes(
+                  `${record.modelKey}-response-${++generatedImageIndex}`,
+                  Buffer.from(event.dataBase64, "base64")
+                );
+                job.controller.signal.throwIfAborted();
+                this.store.attachImagesToMessage(record.assistantMessageId, [asset.id]);
+              } else if (event.type === "provider-context") {
+                providerContext = event.payload;
+              } else if (event.type === "usage") {
+                stepUsage = cleanUsage(event.usage);
+                this.store.updateGenerationUsage(generationId, addUsage(usage, stepUsage));
+                this.emit(generationId, { type: "usage", generationId, usage: addUsage(usage, stepUsage) });
+              } else if (event.type === "complete") {
+                completed = true;
+                stopReason = event.stopReason;
               }
-            };
-            job.latestBlocks.set(blockIndex, delta);
-            const previous = streamed.get(blockIndex);
-            streamed.set(blockIndex, { type: event.blockType, content: event.content });
-            if (previous && !event.complete && previous.type === event.blockType && extends_(previous.content, event.content)) {
-              this.emit(generationId, {
-                type: "block-append",
-                generationId,
-                block: { ...delta.block, content: event.content.slice(previous.content.length) },
-                offset: previous.content.length
-              });
-            } else {
-              this.emit(generationId, delta);
             }
-            scheduleFlush();
-          } else if (event.type === "tool-call") {
-            calls.push(event.call);
-          } else if (event.type === "image") {
-            if (event.dataBase64) hasOutput = true;
-            if (!this.dependencies.imageService) throw withMessage(new Error("图片服务不可用"), "error.image_service_unavailable");
-            const asset = await this.dependencies.imageService.importGeneratedBytes(
-              `${record.modelKey}-response-${++generatedImageIndex}`,
-              Buffer.from(event.dataBase64, "base64")
-            );
-            job.controller.signal.throwIfAborted();
-            this.store.attachImagesToMessage(record.assistantMessageId, [asset.id]);
-          } else if (event.type === "provider-context") {
-            providerContext = event.payload;
-          } else if (event.type === "usage") {
-            stepUsage = cleanUsage(event.usage);
-            this.store.updateGenerationUsage(generationId, addUsage(usage, stepUsage));
-            this.emit(generationId, { type: "usage", generationId, usage: addUsage(usage, stepUsage) });
-          } else if (event.type === "complete") {
-            completed = true;
-            stopReason = event.stopReason;
+          } catch (error) {
+            // L3: Reactive context-overflow recovery — emergency compact & retry before surfacing failure.
+            if (
+              !job.controller.signal.aborted
+              && !emittedAny
+              && isContextOverflowError(error)
+              && overflowAttempt < MAX_OVERFLOW_RETRIES
+            ) {
+              const baseTokens = Math.max(1024, lastEstimatedTokens);
+              budgetOverride = Math.max(512, Math.floor(baseTokens * (overflowAttempt === 0 ? 0.7 : 0.45)));
+              forceMidRunCompaction = true;
+              continue;
+            }
+            throw error;
           }
+          job.controller.signal.throwIfAborted();
+          flush();
+          assertStreamComplete(completed, hasOutput || calls.length > 0);
+          usage = addUsage(usage, stepUsage);
+          this.store.updateGenerationUsage(generationId, usage);
+          if (providerContext !== undefined) {
+            this.store.setProviderContext(generationId, providerContext);
+            this.store.setGenerationStepContext(generationId, currentStepIndex, providerContext);
+          }
+          return { calls, stopReason };
         }
-        job.controller.signal.throwIfAborted();
-        flush();
-        assertStreamComplete(completed, hasOutput || calls.length > 0);
-        usage = addUsage(usage, stepUsage);
-        this.store.updateGenerationUsage(generationId, usage);
-        if (providerContext !== undefined) {
-          this.store.setProviderContext(generationId, providerContext);
-          this.store.setGenerationStepContext(generationId, currentStepIndex, providerContext);
-        }
-        return { calls, stopReason };
       };
 
       for (; maxToolRounds === null || stepIndex < maxToolRounds; stepIndex += 1) {
@@ -403,7 +452,10 @@ export class GenerationRunner {
           return;
         }
         const stepToolMap = exposedToolMap();
-        const { calls, stopReason } = await runModelStep(stepIndex, stepToolMap);
+        const loopNudge = repeatedOutcomeCount >= DOOM_LOOP_NUDGE_STREAK
+          ? `<loop_guard>You have repeated the exact same tool call(s) with identical results ${repeatedOutcomeCount} times in a row. Stop repeating the same action: diagnose why nothing changed, try a genuinely different approach, or explain the blocker to the user.</loop_guard>`
+          : undefined;
+        const { calls, stopReason } = await runModelStep(stepIndex, stepToolMap, loopNudge);
         if (!calls.length) {
           job.controller.signal.throwIfAborted();
           this.store.finishGeneration(generationId, "completed", { stopReason });
@@ -452,22 +504,31 @@ export class GenerationRunner {
         }
         const allFailed = await this.executeTools(record, persisted, stepToolMap, exposeAuthorized, job.controller.signal, preFailed, Boolean(searchTool), consecutiveFailedSteps);
         consecutiveFailedSteps = allFailed ? consecutiveFailedSteps + 1 : 0;
+        const completedStepCalls = persisted.map((call) => this.store.getToolCall(call.id) ?? call);
+        const outcomeSig = stepOutcomeSignature(completedStepCalls);
+        if (outcomeSig && outcomeSig === lastOutcomeSignature) {
+          repeatedOutcomeCount += 1;
+        } else {
+          lastOutcomeSignature = outcomeSig;
+          repeatedOutcomeCount = outcomeSig ? 1 : 0;
+        }
         job.controller.signal.throwIfAborted();
         if (this.store.hasPendingSteer(record.conversationId)) {
           this.store.finishGeneration(generationId, "completed", { stopReason: "steered" });
           this.emitStatus(generationId, "completed", "steered");
           return;
         }
+        if (repeatedOutcomeCount >= DOOM_LOOP_PAUSE_STREAK) {
+          this.waitForContinue(generationId, "doom_loop");
+          return;
+        }
+        if (consecutiveFailedSteps >= STALLED_FAILURE_PAUSE_STREAK) {
+          this.waitForContinue(generationId, "stalled_failures");
+          return;
+        }
       }
-      // Graceful final wrap-up when the step budget is reached instead of failing the turn.
-      await runModelStep(
-        stepIndex,
-        new Map(),
-        `<step_budget_reached>You have reached the maximum tool step budget (${maxToolRounds}). Tools are now disabled for this turn. Concisely summarize what you completed, verified results, and any remaining work or next steps for the user.</step_budget_reached>`
-      );
-      job.controller.signal.throwIfAborted();
-      this.store.finishGeneration(generationId, "completed", { stopReason: "max_tool_rounds" });
-      this.emitStatus(generationId, "completed", "max_tool_rounds");
+      // Explicit finite maxToolRounds reached: pause in a resumable state so the user can continue seamlessly.
+      this.waitForContinue(generationId, "max_tool_rounds");
       return;
     } catch (error) {
       if (job.detached) return;
@@ -485,6 +546,11 @@ export class GenerationRunner {
   private waitForApproval(generationId: string): void {
     this.store.setGenerationWaitingApproval(generationId);
     this.emitStatus(generationId, "waiting-approval", "tool_approval");
+  }
+
+  private waitForContinue(generationId: string, reason: "max_tool_rounds" | "doom_loop" | "stalled_failures"): void {
+    this.store.setGenerationWaitingContinue(generationId, reason);
+    this.emitStatus(generationId, "waiting-continue", reason);
   }
 
   private async executeTools(
@@ -705,6 +771,14 @@ function validateToolArguments(tool: ServerTool, input: Record<string, unknown>)
 function nextStepIndex(calls: ReturnType<Store["listToolCalls"]>): number {
   if (!calls.length) return 0;
   return Math.floor(Math.max(...calls.map((call) => call.index)) / 1000) + 1;
+}
+
+function stepOutcomeSignature(calls: ReturnType<Store["listToolCalls"]>): string | null {
+  if (!calls.length || calls.every((call) => POLLING_TOOLS.has(call.name))) return null;
+  return calls
+    .map((call) => `${call.name}:${call.arguments}:${call.approvalState}:${call.error ?? ""}:${(call.output ?? "").slice(0, 512)}:${(call.output ?? "").slice(-256)}`)
+    .sort()
+    .join("|");
 }
 
 async function restoreExposedTools(

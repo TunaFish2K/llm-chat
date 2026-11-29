@@ -375,6 +375,16 @@ export const endpoints = {
     api.patch<{ ok: true }>(`/api/messages/${messageId}/active-generation`, { generationId }, { conversationId }),
   cancelGeneration: (conversationId: string, generationId: string) =>
     api.post<{ ok: boolean; status: GenerationDto["status"] | "stopping" }>(`/api/generations/${generationId}/cancel`, {}, { conversationId }),
+  continueGeneration: (
+    conversationId: string,
+    generationId: string,
+    input: { action: "continue" | "unlimited" | "stop"; additionalRounds?: number }
+  ) =>
+    api.post<{ ok: boolean; generationId: string; status: GenerationDto["status"]; resumed: boolean; maxToolRounds: number | null }>(
+      `/api/generations/${generationId}/continue`,
+      input,
+      { conversationId }
+    ),
   generation: (conversationId: string, id: string) => api.get<GenerationDto>(`/api/generations/${id}`, { conversationId }),
   resolveToolCall: (conversationId: string, toolCallId: string, approved: boolean, reason?: string) =>
     api.post<{ toolCall: unknown; generationId: string; resumed: boolean }>(

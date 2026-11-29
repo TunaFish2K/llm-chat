@@ -1315,6 +1315,45 @@ describe("server API", () => {
     await app.close();
   });
 
+  it("pauses on maxToolRounds and resumes cleanly via /api/generations/:id/continue", async () => {
+    let requestIndex = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      requestIndex += 1;
+      if (requestIndex <= 2) {
+        return sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: `call_time_${requestIndex}`, function: { name: "get_time_info", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }]);
+      }
+      return sse([{ choices: [{ delta: { content: "续跑完成后汇总" }, finish_reason: "stop" }] }]);
+    }));
+    const app = await testApp();
+    const model = await createApiModel(app);
+    const defaultAgent = app.store.getAgent(app.store.getSettings().defaultAgentId)!;
+    app.store.updateAgent(defaultAgent.id, {
+      card: defaultAgent.card,
+      execution: { ...defaultAgent.execution, maxToolRounds: 1 },
+      userProfile: defaultAgent.userProfile
+    });
+    const started = (await app.inject({
+      method: "POST", url: "/api/conversations/start", payload: agentStartPayload(app, model.id, { text: "连续查询两次时间" })
+    })).json();
+    const paused = await waitForStatus(app, started.generation.generationId, "waiting-continue");
+    expect(paused).toMatchObject({ status: "waiting-continue", stopReason: "max_tool_rounds" });
+    expect(paused.toolCalls).toHaveLength(1);
+
+    const resumed = await app.inject({
+      method: "POST",
+      url: `/api/generations/${started.generation.generationId}/continue`,
+      payload: { action: "continue", additionalRounds: 4 }
+    });
+    expect(resumed.statusCode).toBe(200);
+    expect(resumed.json()).toMatchObject({ ok: true, resumed: true, status: "running", maxToolRounds: 5 });
+
+    const completed = await waitForGeneration(app, started.generation.generationId);
+    expect(completed).toMatchObject({ status: "completed", stopReason: "stop" });
+    expect(completed.toolCalls).toHaveLength(2);
+    expect(completed.blocks).toEqual(expect.arrayContaining([expect.objectContaining({ content: "续跑完成后汇总" })]));
+    await app.close();
+  });
+
   it("maps validation, StoreError, ProviderError, and unexpected errors", async () => {
     const app = await testApp();
     const invalid = await app.inject({ method: "POST", url: "/api/connections", payload: { name: "" } });

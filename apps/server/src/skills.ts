@@ -444,7 +444,7 @@ export class SkillManager {
 
   private usedByActiveGeneration(id: string): boolean {
     const rows = this.store.sqlite.prepare(
-      "SELECT agent_snapshot_json FROM generations WHERE status IN ('queued','running','waiting-approval')"
+      "SELECT agent_snapshot_json FROM generations WHERE status IN ('queued','running','waiting-approval','waiting-continue')"
     ).all() as Row[];
     return rows.some((row) => {
       try {

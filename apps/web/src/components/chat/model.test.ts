@@ -45,6 +45,8 @@ describe("chat model helpers", () => {
     expect(pending).not.toBe(first);
     expect(pending.active?.status).toBe("waiting-approval");
     expect(pending.pendingApprovals[0]).toMatchObject({ messageId: message.id, generationId: generation.id, call });
+    const paused = select([{ ...message, generations: [{ ...generation, status: "waiting-continue", stopReason: "max_tool_rounds", toolCalls: [toolCall("c1", 2, 2000)] }] }]);
+    expect(paused.pausedContinue).toMatchObject({ messageId: message.id, generationId: generation.id, stopReason: "max_tool_rounds", stepCount: 3 });
     expect(select([{ ...message, generations: [{ ...generation, status: "completed" }] }]).active).toBeNull();
   });
 

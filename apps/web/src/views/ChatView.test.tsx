@@ -789,6 +789,53 @@ describe("ChatView", () => {
     expect(await screen.findByLabelText("输入消息")).toHaveValue("不要丢掉这段草稿");
   });
 
+  it("displays paused continue controls on waiting-continue and dispatches continue actions", async () => {
+    const user = userEvent.setup();
+    const paused = makeMessage({
+      id: "m-paused",
+      activeGenerationId: "gen-paused",
+      generations: [makeGeneration({
+        id: "gen-paused",
+        status: "waiting-continue",
+        stopReason: "max_tool_rounds",
+        toolCalls: [{
+          id: "call-1",
+          index: 1000,
+          stepIndex: 1,
+          name: "workspace_read_file",
+          arguments: '{"path":"a.ts"}',
+          approvalState: "completed",
+          requiresApproval: false,
+          output: "ok",
+          error: null,
+          startedAt: 1,
+          completedAt: 2,
+          artifacts: []
+        }]
+      })]
+    });
+    const resumed = [{ ...paused, generations: [{ ...paused.generations[0]!, status: "running" as const, stopReason: null }] }];
+    seedStore([paused]);
+    let continued = false;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/generations/gen-paused/continue" && init?.method === "POST") {
+        continued = true;
+        return Promise.resolve(json({ ok: true, generationId: "gen-paused", status: "running", resumed: true, maxToolRounds: 34 }));
+      }
+      if (url === "/api/conversations/conv-1/messages") return Promise.resolve(json(continued ? resumed : [paused]));
+      return Promise.resolve(json({}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ChatView conversationId="conv-1" />);
+
+    expect(await screen.findByText("执行已暂停")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "继续 +32 轮" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      "/api/generations/gen-paused/continue",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ action: "continue", additionalRounds: 32 }) })
+    ));
+  });
+
   it("switches generation versions through the API", async () => {
     const user = userEvent.setup();
     const gen1 = makeGeneration({ id: "gen-1", version: 1 });

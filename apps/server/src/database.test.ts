@@ -41,7 +41,7 @@ describe("Store", () => {
     const conversation = store.createConversation({ systemPrompt: "" });
     const generation = store.createMessageGeneration(conversation.id, "preserve this message");
     store.finishGeneration(generation.generationId, "completed", {});
-    expect(store.sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 52 });
+    expect(store.sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 53 });
     if (version === 40) {
       store.sqlite.exec(`CREATE TABLE message_submissions (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, input_hash TEXT NOT NULL,
@@ -61,7 +61,7 @@ describe("Store", () => {
     const reopened = new Store(path);
     try {
       expect(reopened.listMessages(conversation.id)).toEqual(messages);
-      expect(reopened.sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 52 });
+      expect(reopened.sqlite.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 53 });
       expect(reopened.sqlite.prepare("PRAGMA quick_check").get()).toMatchObject({ quick_check: "ok" });
       if (version === 40) expect(reopened.sqlite.prepare("SELECT * FROM message_submissions").all()).toEqual([
         expect.objectContaining({ id: "retained-receipt", input_hash: "original-hash", conversation_id: conversation.id, generation_id: generation.generationId })
@@ -485,7 +485,7 @@ describe("Store", () => {
       greetingIndex: 0,
       sourceGreetingIndex: 0
     });
-    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     migrated.close();
   });
 
@@ -566,7 +566,7 @@ describe("Store", () => {
     sqlite.close();
 
     const store = new Store(path);
-    expect((store.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((store.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     expect(store.getConversation("conversation")?.modelId).toBe("model");
     expect(store.getConnection("connection")?.providerId).toBe("custom");
     expect(store.getAgent(store.getSettings().defaultAgentId)?.execution.reasoningEffort).toBe("none");
@@ -596,7 +596,7 @@ describe("Store", () => {
 
     const migrated = new Store(path);
     expect(migrated.getConnection("legacy-connection")?.providerId).toBe("custom");
-    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     migrated.close();
   });
 
@@ -644,7 +644,7 @@ describe("Store", () => {
     store.close();
 
     const migrated = new Store(path);
-    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     expect((migrated.sqlite.prepare("PRAGMA table_info(connections)").all() as Array<{ name: string }>)
       .map((column) => column.name)).toContain("balance_config_json");
     expect(migrated.getConnection(anthropic.id)?.balanceConfig).toBeUndefined();
@@ -680,7 +680,7 @@ describe("Store", () => {
     store.close();
 
     const migrated = new Store(path);
-    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((migrated.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     const rows = migrated.sqlite.prepare(
       "SELECT id, source_kind, compatibility, bundled FROM skill_installations ORDER BY id"
     ).all();
@@ -970,9 +970,9 @@ describe("Store", () => {
         role: "assistant", text: "final", providerPayload: [{ type: "reasoning", id: "r1" }],
         toolCalls: [{ id: "call-1", name: "first", arguments: "{}" }]
       }),
-      { role: "tool", text: "", toolResults: [{ callId: "call-1", name: "first", content: "result" }] },
+      { stepIndex: 0, role: "tool", text: "", toolResults: [{ callId: "call-1", name: "first", content: "result" }] },
       expect.objectContaining({ role: "assistant", text: "cannot", toolCalls: [{ id: "call-2", name: "second", arguments: "{bad" }] }),
-      { role: "tool", text: "", toolResults: [{ callId: "call-2", name: "second", content: JSON.stringify({ error: "failure" }), isError: true }] }
+      { stepIndex: 1, role: "tool", text: "", toolResults: [{ callId: "call-2", name: "second", content: JSON.stringify({ error: "failure" }), isError: true }] }
     ]);
     expect(store.getGeneration(created.generationId)).toMatchObject({
       status: "failed", stopReason: "error", usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
@@ -1055,6 +1055,27 @@ describe("Store", () => {
     migrated.close();
   });
 
+  it("migrates legacy default maxToolRounds=32 to unlimited while preserving custom agent caps", () => {
+    const store = createStore();
+    const defaultAgentId = store.getSettings().defaultAgentId;
+    const base = store.getAgent(defaultAgentId)!;
+    const custom = store.createAgent({
+      card: { ...base.card, data: { ...base.card.data, name: "Capped Agent" } },
+      execution: { ...base.execution, maxToolRounds: 12 },
+      userProfile: {}
+    });
+    store.sqlite.prepare("UPDATE agents SET execution_json = ? WHERE id = ?")
+      .run(JSON.stringify({ ...base.execution, maxToolRounds: 32 }), defaultAgentId);
+    const path = String((store.sqlite.prepare("PRAGMA database_list").get() as { file: string }).file);
+    store.sqlite.exec("PRAGMA user_version = 52");
+    store.close();
+
+    const migrated = new Store(path);
+    expect(migrated.getAgent(defaultAgentId)?.execution.maxToolRounds).toBeNull();
+    expect(migrated.getAgent(custom.id)?.execution.maxToolRounds).toBe(12);
+    migrated.close();
+  });
+
   it("returns provider-aware context and literal chat-search matches", () => {
     const store = createStore();
     const { connection } = seedModel(store);
@@ -1094,7 +1115,7 @@ describe("Store", () => {
     recoverInterruptedWork(reopened.sqlite);
     expect(reopened.getGeneration(queued.generationId)?.status).toBe("interrupted");
     expect(reopened.getGeneration(queued.generationId)?.completedAt).not.toBeNull();
-    reopened.sqlite.exec("PRAGMA user_version = 53");
+    reopened.sqlite.exec("PRAGMA user_version = 54");
     reopened.close();
     expect(() => new Store(path)).toThrow("高于当前服务支持的版本");
   });
@@ -1115,7 +1136,7 @@ describe("Store", () => {
     store.close();
 
     const repaired = new Store(path);
-    expect((repaired.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(52);
+    expect((repaired.sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(53);
     const calls = repaired.listToolCalls(failed.generationId);
     expect(calls).toEqual([
       expect.objectContaining({ id: "legacy-auto", approvalState: "failed", error: expect.stringContaining("Generation ended") }),
