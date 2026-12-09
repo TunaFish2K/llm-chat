@@ -4,6 +4,7 @@ import { useEffect, useState, type Ref } from "react";
 import {
   ArrowLeft,
   BookOpen,
+  FolderTree,
   ListTree,
   Menu,
   PanelLeftClose,
@@ -30,8 +31,10 @@ export function ConversationHeader({
   mobile,
   sidebarCollapsed,
   inspectorOpen,
+  filesOpen = false,
   runningTasks,
   onToggleSidebar,
+  onToggleFiles,
   onToggleInspector,
   onViewChange,
   actionsRef
@@ -43,8 +46,10 @@ export function ConversationHeader({
   mobile: boolean;
   sidebarCollapsed: boolean;
   inspectorOpen: boolean;
+  filesOpen?: boolean;
   runningTasks: number;
   onToggleSidebar: () => void;
+  onToggleFiles?: (() => void) | undefined;
   onToggleInspector: () => void;
   onViewChange: (view: ConversationView) => void;
   actionsRef?: Ref<HTMLDivElement>;
@@ -142,6 +147,19 @@ export function ConversationHeader({
             {runningTasks ? <b>{runningTasks > 99 ? "99+" : runningTasks}</b> : null}
           </button>
         </div>
+      ) : null}
+
+      {conversation && onToggleFiles ? (
+        <button
+          type="button"
+          className="icon-button shell-control"
+          aria-pressed={filesOpen}
+          onClick={onToggleFiles}
+          aria-label={filesOpen ? t("WorkspaceFiles.close_files") : t("WorkspaceFiles.open_files")}
+          title={filesOpen ? t("WorkspaceFiles.close_files") : t("WorkspaceFiles.open_files")}
+        >
+          <FolderTree size={17} />
+        </button>
       ) : null}
 
       <button

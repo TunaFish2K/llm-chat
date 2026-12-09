@@ -14,6 +14,7 @@ export default defineConfig({
     index: "src/index.ts",
     "plugin-host": "src/plugin-host.ts",
     "acp-mcp-stdio-shim": "src/acp-mcp-stdio-shim.ts",
+    "pdfium-worker": "src/file-preview/pdfium-worker.ts",
     "auth-reset": "src/runtime/auth-reset.ts"
   },
   format: ["esm"],

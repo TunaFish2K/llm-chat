@@ -1,6 +1,6 @@
 import type { AuthenticationMethodsDto, AuthenticationSessionDto } from "@llm-chat/contracts";
 import type { ContainerResourceCatalog, ContainerResourceJob, ContainerResourceNode } from "@llm-chat/contracts";
-import { ApiRequestError, httpRequest, uploadFileHttp, type HttpResult } from "./http-client";
+import { ApiRequestError, channelFetch, httpRequest, uploadFileHttp, type HttpResult } from "./http-client";
 import { clearChannelToken, setChannelToken } from "./server-channel";
 import { conversationDeleted, DeletedConversationError, localDeletions, markConversationsDeleted, trackConversationRequest } from "./conversation-lifecycle";
 import { markOffline, offlineRequest, offlineStore } from "./offline-history";
@@ -38,6 +38,19 @@ import type {
   GenerationDto,
   ForkConversationInput,
   FileAssetDto,
+  FilePreviewDocumentDto,
+  FilePreviewMetaDto,
+  FilePreviewPdfInfoDto,
+  FilePreviewPdfSearchDto,
+  FilePreviewPdfTextDto,
+  FilePreviewSource,
+  FilePreviewTableDto,
+  FilePreviewTextDto,
+  MediaTicketDto,
+  WorkspaceFileScope,
+  WorkspaceFileSearchDto,
+  WorkspaceFileSort,
+  WorkspaceFileTreeDto,
   ImageAssetDto,
   ImageGenerationInput,
   ImageGenerationJobDto,
@@ -457,5 +470,116 @@ export const endpoints = {
   listDirectories: (path?: string, signal?: AbortSignal) =>
     api.get<DirectoryListingDto>(`/api/filesystem/directories${path !== undefined ? `?path=${encodeURIComponent(path)}` : ""}`, signal ? { signal } : {}),
   createDirectory: (path: string) => api.post<{ path: string }>("/api/filesystem/directories", { path }),
-  validatePath: (path: string) => api.post<{ path: string }>("/api/filesystem/validate", { path })
+  validatePath: (path: string) => api.post<{ path: string }>("/api/filesystem/validate", { path }),
+
+  listWorkspaceFiles: (
+    conversationId: string,
+    options: { path?: string; scope?: WorkspaceFileScope; includeHidden?: boolean; sort?: WorkspaceFileSort } = {},
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (options.path && options.path !== ".") params.set("path", options.path);
+    if (options.scope) params.set("scope", options.scope);
+    if (options.includeHidden) params.set("includeHidden", "1");
+    if (options.sort) params.set("sort", options.sort);
+    const qs = params.size ? `?${params.toString()}` : "";
+    return api.get<WorkspaceFileTreeDto>(`/api/conversations/${conversationId}/files/tree${qs}`, {
+      conversationId,
+      ...(signal ? { signal } : {})
+    });
+  },
+  searchWorkspaceFiles: (
+    conversationId: string,
+    query: string,
+    options: { scope?: WorkspaceFileScope; includeHidden?: boolean } = {},
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams({ q: query });
+    if (options.scope) params.set("scope", options.scope);
+    if (options.includeHidden) params.set("includeHidden", "1");
+    return api.get<WorkspaceFileSearchDto>(`/api/conversations/${conversationId}/files/search?${params.toString()}`, {
+      conversationId,
+      ...(signal ? { signal } : {})
+    });
+  },
+  previewMeta: (source: FilePreviewSource, signal?: AbortSignal) =>
+    api.get<FilePreviewMetaDto>(`/api/preview/meta?${previewSourceParams(source).toString()}`, signal ? { signal } : {}),
+  previewText: (
+    source: FilePreviewSource,
+    options: { mode?: "highlighted" | "plain"; lineOffset?: number; lineLimit?: number } = {},
+    signal?: AbortSignal
+  ) => {
+    const params = previewSourceParams(source);
+    if (options.mode) params.set("mode", options.mode);
+    if (options.lineOffset !== undefined) params.set("lineOffset", String(options.lineOffset));
+    if (options.lineLimit !== undefined) params.set("lineLimit", String(options.lineLimit));
+    return api.get<FilePreviewTextDto>(`/api/preview/text?${params.toString()}`, signal ? { signal } : {});
+  },
+  previewTable: (
+    source: FilePreviewSource,
+    options: { sheet?: string; rowOffset?: number; rowLimit?: number; colOffset?: number; colLimit?: number; q?: string } = {},
+    signal?: AbortSignal
+  ) => {
+    const params = previewSourceParams(source);
+    if (options.sheet) params.set("sheet", options.sheet);
+    if (options.rowOffset !== undefined) params.set("rowOffset", String(options.rowOffset));
+    if (options.rowLimit !== undefined) params.set("rowLimit", String(options.rowLimit));
+    if (options.colOffset !== undefined) params.set("colOffset", String(options.colOffset));
+    if (options.colLimit !== undefined) params.set("colLimit", String(options.colLimit));
+    if (options.q) params.set("q", options.q);
+    return api.get<FilePreviewTableDto>(`/api/preview/table?${params.toString()}`, signal ? { signal } : {});
+  },
+  previewDocument: (source: FilePreviewSource, signal?: AbortSignal) =>
+    api.get<FilePreviewDocumentDto>(`/api/preview/document?${previewSourceParams(source).toString()}`, signal ? { signal } : {}),
+  previewPdfInfo: (source: FilePreviewSource, password?: string, signal?: AbortSignal) =>
+    api.post<FilePreviewPdfInfoDto>("/api/preview/pdf/info", password ? { source, password } : { source }, signal ? { signal } : {}),
+  previewPdfText: (source: FilePreviewSource, page: number, password?: string, signal?: AbortSignal) =>
+    api.post<FilePreviewPdfTextDto>("/api/preview/pdf/text", password ? { source, page, password } : { source, page }, signal ? { signal } : {}),
+  previewPdfSearch: (source: FilePreviewSource, query: string, password?: string, signal?: AbortSignal) =>
+    api.post<FilePreviewPdfSearchDto>("/api/preview/pdf/search", password ? { source, query, password } : { source, query }, signal ? { signal } : {}),
+  previewPdfRender: async (source: FilePreviewSource, page: number, scale: number, password?: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await channelFetch("/api/preview/pdf/render", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-llm-chat-request": "1" },
+      body: JSON.stringify(password ? { source, page, scale, password } : { source, page, scale }),
+      ...(signal ? { signal } : {})
+    });
+    if (!response.ok) {
+      let code = "preview_failed";
+      let message = `HTTP ${response.status}`;
+      try {
+        const err = (await response.json()) as { error?: { code?: string; message?: string; i18n?: import("@llm-chat/i18n").LocalizedMessage } };
+        if (err.error?.code) code = err.error.code;
+        if (err.error?.message) message = err.error.message;
+        throw new ApiRequestError(response.status, code, message, undefined, err.error?.i18n);
+      } catch (inner) {
+        if (inner instanceof ApiRequestError) throw inner;
+        throw new ApiRequestError(response.status, code, message);
+      }
+    }
+    return response.blob();
+  },
+  createMediaTicket: (source: FilePreviewSource, signal?: AbortSignal) =>
+    api.post<MediaTicketDto>("/api/preview/media-ticket", { source }, signal ? { signal } : {})
 };
+
+export function previewSourceParams(source: FilePreviewSource): URLSearchParams {
+  const params = new URLSearchParams({ kind: source.kind });
+  if (source.kind === "asset") {
+    params.set("assetId", source.assetId);
+  } else {
+    params.set("conversationId", source.conversationId);
+    params.set("path", source.path);
+    params.set("scope", source.scope);
+  }
+  if (source.zipEntry) params.set("zipEntry", source.zipEntry);
+  return params;
+}
+
+export function previewRawUrl(source: FilePreviewSource, options: { download?: boolean; transcodeImage?: boolean; ticket?: string } = {}): string {
+  const params = previewSourceParams(source);
+  if (options.download) params.set("download", "1");
+  if (options.transcodeImage) params.set("transcode", "image");
+  if (options.ticket) params.set("ticket", options.ticket);
+  return `/api/preview/raw?${params.toString()}`;
+}

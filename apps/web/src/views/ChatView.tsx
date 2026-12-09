@@ -55,7 +55,9 @@ interface ChatViewProps {
   mobile?: boolean;
   sidebarCollapsed?: boolean;
   inspectorOpen?: boolean;
+  filesOpen?: boolean;
   onToggleSidebar?: () => void;
+  onToggleFiles?: () => void;
   onToggleInspector?: () => void;
   onInspect?: (target: InspectionTarget) => void;
   onViewChange?: (view: ConversationView) => void;
@@ -77,7 +79,9 @@ export function ChatView({
   mobile = false,
   sidebarCollapsed = false,
   inspectorOpen = false,
+  filesOpen = false,
   onToggleSidebar = noop,
+  onToggleFiles,
   onToggleInspector = noop,
   onInspect = noop,
   onViewChange = noop
@@ -290,7 +294,9 @@ export function ChatView({
         mobile={mobile}
         sidebarCollapsed={sidebarCollapsed}
         inspectorOpen={inspectorOpen}
+        filesOpen={filesOpen}
         onToggleSidebar={onToggleSidebar}
+        onToggleFiles={onToggleFiles}
         onToggleInspector={onToggleInspector}
         onViewChange={onViewChange}
         runningTasks={runningTasks}

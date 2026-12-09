@@ -1,6 +1,7 @@
 import { t, useLocale } from "./i18n";
 import { OfflineAwareImage } from "../components/chat/atoms";
-import { memo, useMemo, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
+import type { WorkspaceFileScope } from "@llm-chat/contracts";
 import { Streamdown, type Components, type StreamdownProps } from "streamdown";
 import { cjk } from "@streamdown/cjk";
 import remarkGfm from "remark-gfm";
@@ -14,8 +15,65 @@ import "streamdown/styles.css";
 import { RichPreview } from "../components/RichPreview";
 import { splitRichContent } from "./rich-content";
 import { MarkdownTable } from "../components/MarkdownTable";
+import { previewRawUrl } from "./api";
+import { openFilePreview, openWorkspaceFilePreview, usePreviewMediaUrl } from "./file-preview";
 import { assetUrl } from "./server-channel";
 import { openImagePreview } from "./image-preview";
+
+export interface MarkdownWorkspaceContextValue {
+  conversationId: string;
+  scope: WorkspaceFileScope;
+  filePath: string;
+}
+
+const MarkdownWorkspaceContext = createContext<MarkdownWorkspaceContextValue | null>(null);
+export const MarkdownWorkspaceProvider = MarkdownWorkspaceContext.Provider;
+
+const WORKSPACE_LINK_PREFIX = "/__workspace_file__/";
+const WORKSPACE_IMAGE_PREFIX = "/__workspace_img__/";
+
+function resolveRelativeWorkspaceHref(baseFilePath: string, rawHref: string): string | null {
+  const cleaned = rawHref.split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (!cleaned || /^[a-z][a-z0-9+.-]*:/i.test(cleaned) || cleaned.startsWith("//") || cleaned.startsWith("/")) {
+    return null;
+  }
+  const baseParts = baseFilePath.split("/").slice(0, -1);
+  for (const segment of cleaned.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (baseParts.length === 0) return null;
+      baseParts.pop();
+    } else {
+      baseParts.push(segment);
+    }
+  }
+  return baseParts.length > 0 ? baseParts.join("/") : null;
+}
+
+function rehypeResolveWorkspaceLinks(wsContext: MarkdownWorkspaceContextValue) {
+  return (tree: unknown) => {
+    const visit = (node: unknown): void => {
+      if (!node || typeof node !== "object") return;
+      const current = node as { tagName?: string; properties?: Record<string, unknown>; children?: unknown[] };
+      if (current.tagName === "a" && typeof current.properties?.href === "string") {
+        const href = current.properties.href;
+        if (!href.startsWith("#")) {
+          const resolved = resolveRelativeWorkspaceHref(wsContext.filePath, href);
+          if (resolved) {
+            current.properties.href = `${WORKSPACE_LINK_PREFIX}${encodeURIComponent(resolved)}`;
+          }
+        }
+      } else if (current.tagName === "img" && typeof current.properties?.src === "string") {
+        const resolved = resolveRelativeWorkspaceHref(wsContext.filePath, current.properties.src);
+        if (resolved) {
+          current.properties.src = `${WORKSPACE_IMAGE_PREFIX}${encodeURIComponent(resolved)}`;
+        }
+      }
+      current.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
 
 const INLINE_MATH = /\\\((.+?)\\\)/g;
 const BLOCK_MATH = /\\\[(.+?)\\\]/gs;
@@ -45,20 +103,76 @@ function textOf(node: ReactNode): string {
 
 function SafeLink({ href, children, ...props }: ComponentProps<"a">) {
   useLocale();
-  const localFile = Boolean(href && /^\/api\/files\/[0-9a-f-]{36}\?v=[a-f0-9]{64}$/i.test(href));
+  const wsContext = useContext(MarkdownWorkspaceContext);
+  const localMatch = href ? /^\/api\/files\/([0-9a-f-]{36})\?v=[a-f0-9]{64}$/i.exec(href) : null;
+  const localFile = Boolean(localMatch);
+  if (localMatch && href) {
+    const label = textOf(children).trim() || "file";
+    return (
+      <a
+        {...props}
+        href={assetUrl(href)}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={label}
+        download
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+          event.preventDefault();
+          openFilePreview([
+            {
+              source: { kind: "asset", assetId: localMatch[1]! },
+              fileName: label,
+              assetUrl: href
+            }
+          ]);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
+  if (href && wsContext && !href.startsWith("#")) {
+    const resolvedPath = href.startsWith(WORKSPACE_LINK_PREFIX)
+      ? decodeURIComponent(href.slice(WORKSPACE_LINK_PREFIX.length))
+      : resolveRelativeWorkspaceHref(wsContext.filePath, href);
+    if (resolvedPath) {
+      return (
+        <button
+          type="button"
+          className="link-button"
+          title={resolvedPath}
+          onClick={() => openWorkspaceFilePreview(wsContext.conversationId, resolvedPath, { scope: wsContext.scope })}
+        >
+          {children}
+        </button>
+      );
+    }
+  }
   if (!href || (!localFile && !href.startsWith("http://") && !href.startsWith("https://") && !href.startsWith("mailto:"))) {
     return <span>{children}</span>;
   }
   return (
-    <a {...props} href={localFile ? assetUrl(href) : href} target="_blank" rel="noopener noreferrer" title={textOf(children)} download={localFile || undefined}>
+    <a {...props} href={href} target="_blank" rel="noopener noreferrer" title={textOf(children)}>
       {children}
     </a>
   );
 }
 
-function imageSource(src: string | undefined): string | null {
+function imageSource(src: string | undefined, wsContext: MarkdownWorkspaceContextValue | null = null): string | null {
   if (!src) return null;
   if (/^\/api\/(?:images|files)\/[0-9a-f-]{36}\?v=[a-f0-9]{64}$/i.test(src)) return src;
+  if (wsContext) {
+    const rel = resolveRelativeWorkspaceHref(wsContext.filePath, src);
+    if (rel) {
+      return previewRawUrl({
+        kind: "workspace",
+        conversationId: wsContext.conversationId,
+        scope: wsContext.scope,
+        path: rel
+      });
+    }
+  }
   try {
     const url = new URL(src);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -73,9 +187,49 @@ function imageFileName(src: string | undefined): string {
   try { return decodeURIComponent(new URL(src ?? "", location.href).pathname.split("/").pop() || "image"); } catch { return "image"; }
 }
 
+function WorkspaceMarkdownImage({
+  wsContext,
+  relativePath,
+  alt,
+  props
+}: {
+  wsContext: MarkdownWorkspaceContextValue;
+  relativePath: string;
+  alt: string;
+  props: ComponentProps<"img">;
+}) {
+  const source = useMemo(
+    () => ({
+      kind: "workspace" as const,
+      conversationId: wsContext.conversationId,
+      scope: wsContext.scope,
+      path: relativePath
+    }),
+    [wsContext.conversationId, wsContext.scope, relativePath]
+  );
+  const { url } = usePreviewMediaUrl(source);
+  if (!url) return null;
+  const fileName = alt || relativePath.split("/").pop() || "image";
+  return (
+    <button
+      type="button"
+      className="markdown-image-link"
+      aria-label={t("ImagePreview.open", { value1: alt || t("ImagePreview.title") })}
+      onClick={() => openImagePreview([{ url, fileName }])}
+    >
+      <img {...props} src={url} alt={alt} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+    </button>
+  );
+}
+
 function SafeImage({ src, alt = "", ...props }: ComponentProps<"img">) {
   useLocale();
-  const safe = imageSource(src);
+  const wsContext = useContext(MarkdownWorkspaceContext);
+  if (wsContext && src?.startsWith(WORKSPACE_IMAGE_PREFIX)) {
+    const relativePath = decodeURIComponent(src.slice(WORKSPACE_IMAGE_PREFIX.length));
+    return <WorkspaceMarkdownImage wsContext={wsContext} relativePath={relativePath} alt={alt} props={props} />;
+  }
+  const safe = imageSource(src, wsContext);
   if (!safe) return alt ? <span className="image-unavailable">{t("markdown.image", { value1: (alt) })}</span> : null;
   return (
     <button type="button" className="markdown-image-link" aria-label={t("ImagePreview.open", { value1: alt || t("ImagePreview.title") })}
@@ -207,13 +361,30 @@ const richHtmlPlugins: NonNullable<StreamdownProps["rehypePlugins"]> = [
 /** Streaming-safe GFM, math, highlighted code, and sanitized model-authored HTML. */
 const MarkdownChunk = memo(function MarkdownChunk({ text, streaming = false, inline = false }: { text: string; streaming?: boolean; inline?: boolean }) {
   useLocale();
+  const wsContext = useContext(MarkdownWorkspaceContext);
   const content = useMemo(() => normalizeRichHtmlTags(normalizeMarkdown(text)), [text]);
+  const rehypePlugins = useMemo<NonNullable<StreamdownProps["rehypePlugins"]>>(() => {
+    if (!wsContext) return richHtmlPlugins;
+    return [
+      rehypeRaw,
+      rehypeSafeInlineStyles,
+      [rehypeSanitize, safeHtmlSchema],
+      () => rehypeResolveWorkspaceLinks(wsContext),
+      [harden, {
+        allowedImagePrefixes: ["*"],
+        allowedLinkPrefixes: ["*"],
+        allowedProtocols: ["http", "https", "mailto"],
+        allowDataImages: false
+      }],
+      [rehypeKatex, { strict: false, trust: false }]
+    ];
+  }, [wsContext]);
   return (
     <div className={`markdown${inline ? " markdown-inline" : ""}`} data-streaming={streaming || undefined}>
       <Streamdown
         translations={{ close: t("markdownControls.close"), copied: t("markdownControls.copied"), copyCode: t("markdownControls.copyCode"), copyLink: t("markdownControls.copyLink"), copyTable: t("markdownControls.copyTable"), copyTableAsCsv: t("markdownControls.copyTableAsCsv"), copyTableAsMarkdown: t("markdownControls.copyTableAsMarkdown"), copyTableAsTsv: t("markdownControls.copyTableAsTsv"), downloadDiagram: t("markdownControls.downloadDiagram"), downloadDiagramAsMmd: t("markdownControls.downloadDiagramAsMmd"), downloadDiagramAsPng: t("markdownControls.downloadDiagramAsPng"), downloadDiagramAsSvg: t("markdownControls.downloadDiagramAsSvg"), downloadFile: t("markdownControls.downloadFile"), downloadImage: t("markdownControls.downloadImage"), downloadTable: t("markdownControls.downloadTable"), downloadTableAsCsv: t("markdownControls.downloadTableAsCsv"), downloadTableAsMarkdown: t("markdownControls.downloadTableAsMarkdown"), exitFullscreen: t("markdownControls.exitFullscreen"), externalLinkWarning: t("markdownControls.externalLinkWarning"), imageNotAvailable: t("markdownControls.imageNotAvailable"), mermaidFormatMmd: t("markdownControls.mermaidFormatMmd"), mermaidFormatPng: t("markdownControls.mermaidFormatPng"), mermaidFormatSvg: t("markdownControls.mermaidFormatSvg"), openExternalLink: t("markdownControls.openExternalLink"), openLink: t("markdownControls.openLink"), resetView: t("markdownControls.resetView"), tableFormatCsv: t("markdownControls.tableFormatCsv"), tableFormatMarkdown: t("markdownControls.tableFormatMarkdown"), tableFormatTsv: t("markdownControls.tableFormatTsv"), viewFullscreen: t("markdownControls.viewFullscreen"), zoomIn: t("markdownControls.zoomIn"), zoomOut: t("markdownControls.zoomOut") }}
         remarkPlugins={remarkPlugins}
-        rehypePlugins={richHtmlPlugins}
+        rehypePlugins={rehypePlugins}
         plugins={plugins}
         controls={inline ? inlineControls : blockControls}
         isAnimating={streaming}

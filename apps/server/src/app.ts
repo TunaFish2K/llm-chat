@@ -4,6 +4,10 @@ import { DEFAULT_AGENT_SYSTEM_PROMPT } from "./generation-policy";
 import { registerCommandReceipts } from "./command-receipts";
 import { Readable } from "node:stream";
 import { FileUploads, registerFileUploadRoutes, UploadError } from "./file-uploads";
+import { MediaTicketStore } from "./media-tickets";
+import { FilePreviewService } from "./file-preview/service";
+import { isSafeInlineMediaMime } from "./file-preview/classify";
+import { registerFilePreviewRoutes } from "./file-preview-routes";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { ContainerResources } from "./container-resources";
 import { registerContainerResourceRoutes } from "./container-resource-routes";
@@ -182,6 +186,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", "data:", "blob:", "https:", "http:"],
+        mediaSrc: ["'self'", "blob:", "https:", "http:"],
+        frameSrc: ["'self'", "data:", "blob:"],
         connectSrc: ["'self'", "https:", "http:"],
         workerSrc: ["'self'", "blob:"],
         objectSrc: ["'none'"],
@@ -212,6 +218,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const acpTerminalAuth = new AcpTerminalAuthManager();
   const imageService = new ImageService(store);
   await imageService.initialize();
+  const mediaTickets = new MediaTicketStore();
+  const filePreview = new FilePreviewService({ store, imageService });
   const uploads = new FileUploads(store, imageService);
   await uploads.initialize();
   const visionService = new VisionService(store, imageService);
@@ -374,6 +382,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!request.url.startsWith("/api/")) return;
     if (!isReadMethod(request.method)) requireMutationSource(request);
     if (isPublicApiRoute(request)) return;
+    const rawPreviewPath = request.url.split("?", 1)[0] === "/api/preview/raw" && (request.method === "GET" || request.method === "HEAD");
+    const queryTicket = rawPreviewPath ? (request.query as Record<string, string | undefined> | undefined)?.ticket : undefined;
     const bearer = bearerToken(request);
     const token = sessionToken(request, authentication);
     const identity = auth.authenticate(token);
@@ -381,6 +391,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const upgradingLegacyCookie = cookieAllowed && authentication.oidc && configuredOrigin(authentication, request.headers.host)
       && !request.cookies[sessionCookieName(request, authentication)] && Boolean(request.cookies.llm_chat_session);
     if (!identity || (upgradingLegacyCookie && identity.method !== "password")) {
+      if (rawPreviewPath && mediaTickets.hasValidTicket(queryTicket)) return;
       return reply.code(401).send({ error: { code: "authentication_required", i18n: { key: "error.authentication_required" }, message: "请输入访问密码" } });
     }
     if (cookieAllowed) {
@@ -393,9 +404,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerCommandReceipts(app, store);
 
   app.addHook("onSend", async (request, reply, payload) => {
-    const immutableAsset = (request.method === "GET" || request.method === "HEAD")
-      && (request.url.startsWith("/api/images/") || request.url.startsWith("/api/files/"));
-    if (request.url.startsWith("/api/") && !immutableAsset) reply.header("cache-control", "no-store");
+    const cacheableAsset = (request.method === "GET" || request.method === "HEAD")
+      && (request.url.startsWith("/api/images/")
+        || request.url.startsWith("/api/files/")
+        || request.url.startsWith("/api/preview/raw")
+        || request.url.startsWith("/api/preview/embedded/"));
+    if (request.url.startsWith("/api/") && !cacheableAsset && !reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
     return payload;
   });
 
@@ -419,18 +433,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   await registerFileUploadRoutes(app, uploads);
   for (const resource of ["files", "images"]) {
-    app.get<{ Params: { id: string }; Querystring: { v?: string; size?: string } }>(`/api/${resource}/:id`, { config: { compress: false } }, async (request, reply) => {
+    app.get<{ Params: { id: string }; Querystring: { v?: string; size?: string; inline?: string } }>(`/api/${resource}/:id`, { config: { compress: false } }, async (request, reply) => {
       const { asset, path } = await imageService.fileAssetLocation(request.params.id);
       if (resource === "images" && asset.kind !== "image") throw new StoreError("image_asset_not_found", "Image asset not found");
       // GIFs keep their animation, so they are always served in full.
       const thumbnail = request.query.size === "thumb" && asset.kind === "image" && asset.mimeType !== "image/gif";
       if (request.query.v !== asset.sha256) {
-        return reply.header("cache-control", "no-store").redirect(thumbnail ? `${asset.url}&size=thumb` : asset.url, 307);
+        const suffix = thumbnail ? "&size=thumb" : request.query.inline === "1" ? "&inline=1" : "";
+        return reply.header("cache-control", "no-store").redirect(`${asset.url}${suffix}`, 307);
       }
       if (thumbnail) return sendThumbnail(request, reply, asset as ImageAssetDto, path, visionService);
-      return sendFileAsset(request, reply, asset, path);
+      return sendFileAsset(request, reply, asset, path, request.query.inline === "1");
     });
   }
+  registerFilePreviewRoutes(app, { store, imageService, mediaTickets, preview: filePreview });
   app.get<{ Querystring: { url?: string } }>("/api/image-proxy", async (request, reply) => {
     const value = z.object({ url: z.string().url().max(4096) }).parse(request.query);
     const proxied = await imageService.proxy(value.url);
@@ -462,6 +478,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   app.post("/api/auth/oidc/logout", async (request, reply) => {
     if (request.authIdentity!.method !== "oidc") throw new AuthError(400, "oidc_session_required", "当前会话未使用 OIDC 登录");
+    mediaTickets.revokeSession(request.authIdentity!.sessionId);
     auth.logout(sessionToken(request, authentication));
     clearSessionCookies(reply);
     // Local logout succeeds even when provider discovery is unavailable.
@@ -488,6 +505,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { ok: true, sessionsRevoked: result.sessionsRevoked };
   });
   app.post("/api/auth/logout", async (request, reply) => {
+    if (request.authIdentity) mediaTickets.revokeSession(request.authIdentity.sessionId);
     auth.logout(sessionToken(request, authentication));
     if (request.headers["sec-fetch-site"] !== "cross-site") clearSessionCookies(reply);
     return reply.code(204).send();
@@ -1568,6 +1586,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.addHook("onClose", async () => {
     await queue.close();
     await runner.close();
+    await filePreview.close();
+    mediaTickets.clear();
     acpTerminalAuth.close();
     await acpClients.closeAll();
     await acpMcpBridge.close();
@@ -1620,14 +1640,16 @@ function sendFileAsset(
   request: FastifyRequest,
   reply: FastifyReply,
   asset: FileAssetDto,
-  path: string
+  path: string,
+  allowSafeInline = false
 ) {
   const etag = `"${asset.sha256}"`;
   reply.header("etag", etag);
   reply.header("cache-control", "private, max-age=31536000, immutable");
   reply.header("x-content-type-options", "nosniff");
   reply.header("accept-ranges", "bytes");
-  if (asset.kind === "file") {
+  const safeInline = asset.kind === "image" || (allowSafeInline && isSafeInlineMediaMime(asset.mimeType));
+  if (!safeInline) {
     reply.header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(asset.fileName)}`);
     reply.type("application/octet-stream");
   } else {

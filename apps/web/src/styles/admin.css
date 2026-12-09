@@ -779,7 +779,7 @@
   border-bottom: 1px solid var(--border);
 }
 
-.inspector-header > div {
+.inspector-header > div:not(.segmented) {
   display: grid;
   min-width: 0;
   line-height: 1.25;

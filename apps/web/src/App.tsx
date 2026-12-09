@@ -36,12 +36,17 @@ import {
   useStoredNumber
 } from "./components/layout";
 import { ChatView } from "./views/ChatView";
-import { InspectorPanel } from "./views/InspectorPanel";
+import { InspectorPanel, type RightDockTab } from "./views/InspectorPanel";
 import { LoginView } from "./views/LoginView";
 import { WorkspaceSidebar } from "./views/WorkspaceSidebar";
 import { QuickTour } from "./components/QuickTour";
 import { ImagePreview } from "./components/ImagePreview";
 import { ConversationSearch } from "./components/ConversationSearch";
+import { filePreviewStore, resetFilePreviewOnRouteChange } from "./lib/file-preview";
+
+const FilePreviewModal = lazy(() =>
+  import("./components/files/FilePreviewModal").then((module) => ({ default: module.FilePreviewModal }))
+);
 
 const AgentsView = lazy(() => import("./views/AgentsView").then((module) => ({ default: module.AgentsView })));
 const AgentEditorView = lazy(() =>
@@ -73,8 +78,12 @@ export function App() {
   const historyTicket = useRef(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [rightDockTab, setRightDockTab] = useState<RightDockTab>("inspector");
   const [inspection, setInspection] = useState<InspectionTarget | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const previewOpen = useStore(filePreviewStore, (state) => state.open);
+  const previewFullscreen = useStore(filePreviewStore, (state) => state.fullscreen);
+  const previewRevision = useStore(filePreviewStore, (state) => state.revision);
   const openNav = useCallback(() => setNavDrawer(true), []);
   const openSearch = useCallback(() => {
     setSearchOpen(true);
@@ -91,8 +100,31 @@ export function App() {
     return () => clearTimeout(timer);
   }, [historyPause, drawerExitDuration]);
   const toggleSidebar = useCallback(() => mobile ? setNavDrawer(true) : setSidebarCollapsed(value => !value), [mobile]);
-  const toggleInspector = useCallback(() => setInspectorOpen(value => !value), []);
-  const inspect = useCallback((target: InspectionTarget) => { setInspection(target); setInspectorOpen(true); }, []);
+  const toggleInspector = useCallback(() => {
+    setInspectorOpen((open) => {
+      if (open && rightDockTab !== "inspector") {
+        setRightDockTab("inspector");
+        return true;
+      }
+      if (!open) setRightDockTab("inspector");
+      return !open;
+    });
+  }, [rightDockTab]);
+  const toggleFiles = useCallback(() => {
+    setInspectorOpen((open) => {
+      if (open && rightDockTab !== "files") {
+        setRightDockTab("files");
+        return true;
+      }
+      if (!open) setRightDockTab("files");
+      return !open;
+    });
+  }, [rightDockTab]);
+  const inspect = useCallback((target: InspectionTarget) => {
+    setInspection(target);
+    setRightDockTab("inspector");
+    setInspectorOpen(true);
+  }, []);
   const back = () => {
     if (dismissBackLayer()) return;
     const parent = parentRoute(route);
@@ -165,6 +197,11 @@ export function App() {
       }
       const hasDialog = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
       if (hasDialog) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === "e" && route.name === "chat" && route.conversationId) {
+        event.preventDefault();
+        toggleFiles();
+        return;
+      }
       if ((event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && key === "n") ||
           ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && key === "o")) {
         event.preventDefault();
@@ -185,8 +222,16 @@ export function App() {
   useEffect(() => {
     setNavDrawer(false);
     setInspection(null);
+    resetFilePreviewOnRouteChange(route.name === "chat" ? route.conversationId : null);
     if (route.name !== "chat" || !route.conversationId) setInspectorOpen(false);
   }, [route]);
+
+  useEffect(() => {
+    if (!previewOpen || previewFullscreen || mobile || route.name !== "chat" || !route.conversationId) return;
+    setRightDockTab("preview");
+    setInspectorOpen(true);
+    if (rightWidth < 460) setRightWidth(520);
+  }, [previewOpen, previewFullscreen, previewRevision, mobile, route.name, route.name === "chat" ? route.conversationId : null]);
 
   const conversation =
     route.name === "chat" && route.conversationId
@@ -199,7 +244,15 @@ export function App() {
   if (auth === "required") return <LoginView />;
 
   const inspector = (
-    <InspectorPanel hidden={reading} conversation={conversation} target={inspection} onClose={() => setInspectorOpen(false)} />
+    <InspectorPanel
+      hidden={reading}
+      mobile={mobile}
+      activeTab={rightDockTab}
+      onTabChange={setRightDockTab}
+      conversation={conversation}
+      target={inspection}
+      onClose={() => setInspectorOpen(false)}
+    />
   );
 
   return (
@@ -251,7 +304,9 @@ export function App() {
             mobile={mobile}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={toggleSidebar}
-            inspectorOpen={showInspector}
+            inspectorOpen={showInspector && rightDockTab === "inspector"}
+            filesOpen={showInspector && (rightDockTab === "files" || rightDockTab === "preview")}
+            onToggleFiles={toggleFiles}
             onToggleInspector={toggleInspector}
             onInspect={inspect}
           /></HistoryRendering>
@@ -300,6 +355,9 @@ export function App() {
       <GlobalFileUploads />
       <QuickTour />
       <ImagePreview />
+      <Suspense fallback={null}>
+        <FilePreviewModal mobile={mobile} hasDock={!mobile && route.name === "chat" && Boolean(conversation)} />
+      </Suspense>
     </AppFrame>
   );
 }
@@ -312,7 +370,9 @@ const RouteView = memo(function RouteView({
   mobile,
   sidebarCollapsed,
   inspectorOpen,
+  filesOpen,
   onToggleSidebar,
+  onToggleFiles,
   onToggleInspector,
   onInspect
 }: {
@@ -323,7 +383,9 @@ const RouteView = memo(function RouteView({
   mobile: boolean;
   sidebarCollapsed: boolean;
   inspectorOpen: boolean;
+  filesOpen: boolean;
   onToggleSidebar: () => void;
+  onToggleFiles: () => void;
   onToggleInspector: () => void;
   onInspect: (target: InspectionTarget) => void;
 }) {
@@ -359,6 +421,8 @@ const RouteView = memo(function RouteView({
       sidebarCollapsed={sidebarCollapsed}
       onToggleSidebar={onToggleSidebar}
       inspectorOpen={inspectorOpen}
+      filesOpen={filesOpen}
+      onToggleFiles={onToggleFiles}
       onToggleInspector={onToggleInspector}
       onInspect={onInspect}
       onViewChange={(view) =>

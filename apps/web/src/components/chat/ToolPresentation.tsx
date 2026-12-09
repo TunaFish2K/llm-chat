@@ -1,8 +1,10 @@
 import { displayError } from "../../lib/error-display";
 import { localizedToolFormatters } from "@llm-chat/i18n/tool-presentation";
 import { t, useLocale, getLocale } from "../../lib/i18n";
+import { Eye } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ToolCallDto, ToolPresentation } from "@llm-chat/contracts";
+import { openWorkspaceFilePreview } from "../../lib/file-preview";
 import { Markdown } from "../../lib/markdown";
 import { CodeField, copyText } from "./atoms";
 import { prettyJson } from "./model";
@@ -14,13 +16,63 @@ export function ToolCallSummary({ call }: { call: ToolCallDto }) {
   return summary ? <span className="tool-markdown-summary"><Markdown text={summary} inline /></span> : null;
 }
 
-export function ToolCallContent({ call }: { call: ToolCallDto }) {
+const WORKSPACE_FILE_TOOLS = new Set([
+  "workspace_read_file",
+  "workspace_write_file",
+  "workspace_edit_file",
+  "read_file",
+  "write_file",
+  "edit_file"
+]);
+
+function extractWorkspacePreviewTarget(call: ToolCallDto): { path: string; scope: "project" | "attachments"; line?: number } | null {
+  if (!WORKSPACE_FILE_TOOLS.has(call.name)) return null;
+  try {
+    const parsed = JSON.parse(call.arguments) as Record<string, unknown>;
+    const rawPath = typeof parsed.path === "string" ? parsed.path.trim() : typeof parsed.Path === "string" ? parsed.Path.trim() : "";
+    if (!rawPath || rawPath.startsWith("/") || rawPath.includes("..")) return null;
+    const scope = parsed.workspace === "attachments" ? "attachments" : "project";
+    const rawLine = typeof parsed.offset === "number" ? parsed.offset : typeof parsed.StartLine === "number" ? parsed.StartLine : undefined;
+    return { path: rawPath, scope, ...(rawLine && rawLine > 0 ? { line: Math.trunc(rawLine) } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+export function ToolCallContent({
+  call,
+  conversationId,
+  hasWorkspace = false
+}: {
+  call: ToolCallDto;
+  conversationId?: string | undefined;
+  hasWorkspace?: boolean;
+}) {
   useLocale();
   const presentation = localizedPresentation(call);
   const [raw, setRaw] = useState(false);
   const formatted = Boolean(presentation?.arguments?.detail || presentation?.result?.detail);
+  const previewTarget = useMemo(() => extractWorkspacePreviewTarget(call), [call]);
+  const canPreviewTarget = Boolean(
+    previewTarget && conversationId && (previewTarget.scope === "attachments" || hasWorkspace)
+  );
   return <div className="tool-presentation">
-    {formatted ? <button type="button" className="link-button" aria-pressed={raw} onClick={() => setRaw(!raw)}>{raw ? t("ToolPresentation.view_formatted_content") : t("ToolPresentation.view_raw_data")}</button> : null}
+    <div className="tool-presentation-actions">
+      {formatted ? <button type="button" className="link-button" aria-pressed={raw} onClick={() => setRaw(!raw)}>{raw ? t("ToolPresentation.view_formatted_content") : t("ToolPresentation.view_raw_data")}</button> : null}
+      {canPreviewTarget && previewTarget && conversationId ? (
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => openWorkspaceFilePreview(conversationId, previewTarget.path, {
+            scope: previewTarget.scope,
+            ...(previewTarget.line ? { line: previewTarget.line } : {})
+          })}
+        >
+          <Eye size={13} aria-hidden="true" />
+          {t("FilePreview.preview_file")}
+        </button>
+      ) : null}
+    </div>
     {!raw && presentation?.arguments?.detail
       ? <section><span className="small muted">{t("ToolPresentation.arguments")}</span><Markdown text={presentation.arguments.detail} /></section>
       : <RawToolField label={t("ToolPresentation.arguments")} value={call.arguments} />}

@@ -20,7 +20,7 @@ import { AnimatedFrame } from "./AnimatedFrame";
 export const LEFT_MIN = 224;
 export const LEFT_MAX = 380;
 export const RIGHT_MIN = 300;
-export const RIGHT_MAX = 560;
+export const RIGHT_MAX = 800;
 /** Width of the sidebar when collapsed to icons. */
 export const RAIL_WIDTH = 64;
 

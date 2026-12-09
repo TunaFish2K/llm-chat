@@ -1,26 +1,42 @@
 import { useResource } from "../lib/resource";
 import { t, useLocale } from "../lib/i18n";
 import { ToolCallContent } from "../components/chat/ToolPresentation";
-import { useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { agentRuntime, type BackgroundTaskEventDto, type ContextSummaryDto, type ConversationDto, type MessageDto } from "@llm-chat/contracts";
 import { Bot, ExternalLink, Gauge, GitFork, Minimize2, Settings2, TerminalSquare, Wrench, X } from "lucide-react";
 import { endpoints, type TaskDetailDto } from "../lib/api";
 import { appStore, toastError } from "../lib/app-state";
+import { filePreviewStore } from "../lib/file-preview";
 import { formatCachedTokens, formatTime, formatTokens } from "../lib/format";
 import type { InspectionTarget } from "../lib/inspection";
 import { navigate, routes } from "../lib/router";
 import { useStore } from "../lib/store";
-import { EmptyState, ErrorState, StatusTag } from "../lib/ui";
+import { EmptyState, ErrorState, LoadingState, StatusTag } from "../lib/ui";
+
+const WorkspaceFilesPanel = lazy(() =>
+  import("../components/files/WorkspaceFilesPanel").then((m) => ({ default: m.WorkspaceFilesPanel }))
+);
+const FilePreviewPane = lazy(() =>
+  import("../components/files/FilePreviewPane").then((m) => ({ default: m.FilePreviewPane }))
+);
+
+export type RightDockTab = "files" | "preview" | "inspector";
 
 const EMPTY_MESSAGES: MessageDto[] = [];
 
 export function InspectorPanel({
   hidden = false,
+  mobile = false,
+  activeTab = "inspector",
+  onTabChange,
   conversation,
   target,
   onClose
 }: {
   hidden?: boolean;
+  mobile?: boolean;
+  activeTab?: RightDockTab;
+  onTabChange?: (tab: RightDockTab) => void;
   conversation: ConversationDto | null;
   target: InspectionTarget | null;
   onClose: () => void;
@@ -29,6 +45,14 @@ export function InspectorPanel({
   const agents = useStore(appStore, (state) => state.agents);
   const models = useStore(appStore, (state) => state.models);
   const acpProfiles = useStore(appStore, (state) => state.acpProfiles);
+  const previewOpen = useStore(filePreviewStore, (state) => state.open);
+  const previewFullscreen = useStore(filePreviewStore, (state) => state.fullscreen);
+  const hasDockedPreview = previewOpen && !mobile && !previewFullscreen;
+  const effectiveTab: RightDockTab = activeTab === "preview" && !hasDockedPreview ? "files" : activeTab;
+  const [filesMounted, setFilesMounted] = useState(effectiveTab === "files");
+  useEffect(() => {
+    if (effectiveTab === "files") setFilesMounted(true);
+  }, [effectiveTab]);
   const messages = useStore(appStore, (state) => conversation ? state.messages[conversation.id] ?? EMPTY_MESSAGES : EMPTY_MESSAGES);
   const taskId = target?.kind === "task" ? target.taskId : null;
   const { data: task, error: taskError, reload: reloadTask } = useResource(taskId ? `task:${taskId}` : null, () => endpoints.backgroundTask(taskId!));
@@ -51,13 +75,71 @@ export function InspectorPanel({
   return (
     <aside className="inspector-panel" hidden={hidden} inert={hidden || undefined} aria-label={t("InspectorPanel.inspector")}>
       <header className="inspector-header">
-        <div>
-          <strong>{tool ? tool.name : generation ? t("TrajectoryView.generation_v", { value1: (generation.version) }) : task ? t("TrajectoryView.background_tasks") : t("InspectorPanel.conversation_inspector")}</strong>
-          <span>{target ? inspectionSubtitle(target) : t("InspectorPanel.effective_configuration_and_runtime_status")}</span>
-        </div>
+        {onTabChange && conversation ? (
+          <div className="segmented inspector-dock-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "files"}
+              onClick={() => onTabChange("files")}
+            >
+              {t("WorkspaceFiles.tab_files")}
+            </button>
+            {hasDockedPreview ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "preview"}
+                onClick={() => onTabChange("preview")}
+              >
+                {t("WorkspaceFiles.tab_preview")}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "inspector"}
+              onClick={() => onTabChange("inspector")}
+            >
+              {t("WorkspaceFiles.tab_inspector")}
+            </button>
+          </div>
+        ) : (
+          <div>
+            <strong>{tool ? tool.name : generation ? t("TrajectoryView.generation_v", { value1: (generation.version) }) : task ? t("TrajectoryView.background_tasks") : t("InspectorPanel.conversation_inspector")}</strong>
+            <span>{target ? inspectionSubtitle(target) : t("InspectorPanel.effective_configuration_and_runtime_status")}</span>
+          </div>
+        )}
         <button className="icon-button" onClick={onClose} aria-label={t("App.close_inspector")} title={t("App.close_inspector")}><X size={17} /></button>
       </header>
-      <div className="inspector-scroll inspector-body" key={JSON.stringify(target)}>
+
+      {filesMounted && conversation ? (
+        <div className="inspector-dock-body" hidden={effectiveTab !== "files"}>
+          <Suspense fallback={<LoadingState label={t("FilePreview.loading")} />}>
+            <WorkspaceFilesPanel
+              conversation={conversation}
+              mobile={mobile}
+              onAfterSelect={mobile ? onClose : undefined}
+            />
+          </Suspense>
+        </div>
+      ) : null}
+
+      {hasDockedPreview ? (
+        <div className="inspector-dock-body" hidden={effectiveTab !== "preview"}>
+          <Suspense fallback={<LoadingState label={t("FilePreview.loading")} />}>
+            <FilePreviewPane mode="dock" mobile={false} />
+          </Suspense>
+        </div>
+      ) : null}
+
+      <div className="inspector-scroll inspector-body" key={JSON.stringify(target)} hidden={effectiveTab !== "inspector"}>
+        {onTabChange && conversation && target ? (
+          <div className="inspector-subhead">
+            <strong>{tool ? tool.name : generation ? t("TrajectoryView.generation_v", { value1: (generation.version) }) : task ? t("TrajectoryView.background_tasks") : t("InspectorPanel.conversation_inspector")}</strong>
+            <span className="meta">{inspectionSubtitle(target)}</span>
+          </div>
+        ) : null}
         {taskError ? <ErrorState message={taskError} onRetry={() => void reloadTask()} /> : null}
         {contextError ? <ErrorState message={contextError} onRetry={() => void reloadContext()} /> : null}
         {!conversation ? <EmptyState title={t("InspectorPanel.select_a_conversation_to_view_details")} /> : null}
@@ -149,7 +231,7 @@ export function InspectorPanel({
               <Definition label={t("TasksView.start")} value={tool.startedAt ? formatTime(tool.startedAt) : "—"} />
               <Definition label={t("InspectorPanel.completed")} value={tool.completedAt ? formatTime(tool.completedAt) : "—"} />
             </InspectorSection>
-            <ToolCallContent key={tool.id} call={tool} />
+            <ToolCallContent key={tool.id} call={tool} conversationId={conversation?.id} hasWorkspace={Boolean(conversation?.workspacePath)} />
             {tool.artifacts.length ? <JsonSection title={t("InspectorPanel.image_artifacts")} value={tool.artifacts} /> : null}
           </>
         ) : null}

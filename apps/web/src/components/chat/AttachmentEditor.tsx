@@ -1,15 +1,18 @@
 import { t, useLocale } from "../../lib/i18n";
 import { useCallback, useId, useState, type ChangeEvent, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from "react";
 import { Popover } from "radix-ui";
-import { FilePlus2, FileText, ImagePlus, LoaderCircle, Paperclip, X } from "lucide-react";
+import { FilePlus2, ImagePlus, LoaderCircle, Paperclip, X } from "lucide-react";
 import type { FileAssetDto } from "@llm-chat/contracts";
 import { toast } from "../../lib/app-state";
+import { openAssetFilePreview } from "../../lib/file-preview";
 import { formatBytes } from "../../lib/format";
 import { uploadManager, uploadStore, type UploadIntent } from "../../lib/file-upload-manager";
+import { openImagePreview } from "../../lib/image-preview";
 import { useStore } from "../../lib/store";
 import { UploadTasks } from "../FileUploads";
 import { thumbnailUrl } from "../../lib/server-channel";
 import { ChannelImg } from "../ChannelImg";
+import { FileKindIcon } from "../files/file-icons";
 import { PopoverLayer } from "../../lib/motion";
 import { notePickerClosed, pickerInputEvents } from "../../lib/picker-return";
 
@@ -89,8 +92,23 @@ export function AttachmentList({ attachments, setAttachments, disabled = false, 
   useLocale();
   return <> {attachments.length ? <div className="composer-attachments" aria-label={t("AttachmentEditor.pending_attachments")}>
     {attachments.map((asset) => <div className="attachment-chip" key={asset.id}>
-      {asset.kind === "image" ? <ChannelImg src={thumbnailUrl(asset.url)} alt={asset.fileName} decoding="async" /> : <FileText size={20} />}
-      <span>{asset.fileName}<small className="muted"> {formatBytes(asset.byteSize)}</small></span>
+      <button
+        type="button"
+        className="attachment-chip-open"
+        onClick={() => {
+          if (asset.kind === "image") {
+            const imgs = attachments.filter((a) => a.kind === "image").map((a) => ({ url: a.url, fileName: a.fileName }));
+            const idx = Math.max(0, imgs.findIndex((i) => i.url === asset.url));
+            openImagePreview(imgs, idx);
+          } else {
+            openAssetFilePreview(asset, attachments.filter((a) => a.kind === "file"));
+          }
+        }}
+        title={t("FilePreview.preview_named", { value1: asset.fileName })}
+      >
+        {asset.kind === "image" ? <ChannelImg src={thumbnailUrl(asset.url)} alt={asset.fileName} decoding="async" /> : <FileKindIcon fileName={asset.fileName} size={18} />}
+        <span>{asset.fileName}<small className="muted"> {formatBytes(asset.byteSize)}</small></span>
+      </button>
       <button type="button" disabled={disabled} aria-label={t("AttachmentEditor.remove", { value1: (asset.fileName) })} onClick={() => setAttachments((items) => items.filter((item) => item.id !== asset.id))}><X size={13} /></button>
     </div>)}
   </div> : null}{uploadScope && <UploadTasks scopeId={uploadScope} />}</>;

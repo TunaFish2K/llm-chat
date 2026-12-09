@@ -1833,3 +1833,243 @@ export interface AuthenticationSessionDto {
   password: boolean;
   identity: string | null;
 }
+
+/* Workspace File Explorer & Universal File Preview ------------------------- */
+
+export const workspaceFileScopeSchema = z.enum(["project", "attachments"]);
+export type WorkspaceFileScope = z.infer<typeof workspaceFileScopeSchema>;
+
+export const workspaceFileSortSchema = z.enum(["name", "modified", "size"]);
+export type WorkspaceFileSort = z.infer<typeof workspaceFileSortSchema>;
+
+export const filePreviewKindSchema = z.enum([
+  "code",
+  "markdown",
+  "html",
+  "svg",
+  "image",
+  "video",
+  "audio",
+  "pdf",
+  "spreadsheet",
+  "json",
+  "docx",
+  "pptx",
+  "zip",
+  "binary"
+]);
+export type FilePreviewKind = z.infer<typeof filePreviewKindSchema>;
+
+export const filePreviewSourceSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("asset"),
+    assetId: z.string().uuid(),
+    zipEntry: z.string().min(1).max(2048).optional()
+  }),
+  z.object({
+    kind: z.literal("workspace"),
+    conversationId: z.string().uuid(),
+    path: z.string().min(1).max(4096),
+    scope: workspaceFileScopeSchema.default("project"),
+    zipEntry: z.string().min(1).max(2048).optional()
+  })
+]);
+export type FilePreviewSource = z.infer<typeof filePreviewSourceSchema>;
+export type FilePreviewSourceInput = z.input<typeof filePreviewSourceSchema>;
+
+export interface WorkspaceFileEntryDto {
+  name: string;
+  /** POSIX-style path relative to the workspace root. */
+  path: string;
+  kind: "file" | "directory";
+  size: number;
+  modifiedAt: number;
+  hidden: boolean;
+  extension: string;
+  previewKind: FilePreviewKind | null;
+}
+
+export interface WorkspaceFileTreeDto {
+  scope: WorkspaceFileScope;
+  rootLabel: string;
+  path: string;
+  entries: WorkspaceFileEntryDto[];
+}
+
+export interface WorkspaceFileSearchDto {
+  scope: WorkspaceFileScope;
+  query: string;
+  entries: WorkspaceFileEntryDto[];
+  truncated: boolean;
+}
+
+export interface FilePreviewMetaDto {
+  fileName: string;
+  relativePath: string | null;
+  zipEntry: string | null;
+  byteSize: number;
+  modifiedAt: number | null;
+  revision: string;
+  sha256: string | null;
+  mimeType: string;
+  extension: string;
+  previewKind: FilePreviewKind;
+  canPreview: boolean;
+  canViewSource: boolean;
+  tooLargeReason: string | null;
+  language: string | null;
+  transcodedImage?: boolean;
+  imageDimensions?: { width: number; height: number } | null;
+  sheets?: string[];
+  slideCount?: number;
+  zipEntryCount?: number;
+  passwordRequired?: boolean;
+  legacyOfficeFormat?: boolean;
+}
+
+/** [text, lightColor, darkColor] compact token tuple for dual-theme Shiki highlighting. */
+export type HighlightToken = readonly [string, string, string];
+
+export interface FilePreviewFrontmatterRowDto {
+  key: string;
+  value: string;
+}
+
+export interface FilePreviewTextDto {
+  revision: string;
+  mode: "highlighted" | "plain";
+  language: string | null;
+  totalLines: number;
+  lineOffset: number;
+  lines: string[];
+  tokens?: HighlightToken[][];
+  frontmatter?: FilePreviewFrontmatterRowDto[];
+  body?: string;
+  truncated: boolean;
+}
+
+export interface FilePreviewTableCellDto {
+  display: string;
+  raw?: string | number | boolean | null;
+  formula?: string | null;
+  type?: "string" | "number" | "boolean" | "date" | "error" | "empty";
+  format?: string | null;
+  truncated?: boolean;
+}
+
+export interface FilePreviewTableDto {
+  revision: string;
+  format: "xlsx" | "csv" | "tsv" | "jsonl";
+  sheets: string[];
+  activeSheet: string;
+  totalRows: number;
+  totalCols: number;
+  rowOffset: number;
+  colOffset: number;
+  rowLimit: number;
+  colLimit: number;
+  headers: string[];
+  rows: FilePreviewTableCellDto[][];
+  issues?: Array<{ row: number; col?: number; message: string }>;
+  searchMatches?: Array<{ row: number; col: number }>;
+}
+
+export interface FilePreviewDocxHeadingDto {
+  level: number;
+  text: string;
+  id: string;
+}
+
+export interface FilePreviewDocxDto {
+  kind: "docx";
+  revision: string;
+  html: string;
+  headings: FilePreviewDocxHeadingDto[];
+  warnings: string[];
+}
+
+export interface FilePreviewPptxSlideBlockDto {
+  type: "heading" | "paragraph" | "list" | "table" | "image";
+  text?: string;
+  items?: string[];
+  rows?: string[][];
+  imageUrl?: string;
+  alt?: string;
+}
+
+export interface FilePreviewPptxSlideDto {
+  index: number;
+  title: string | null;
+  blocks: FilePreviewPptxSlideBlockDto[];
+}
+
+export interface FilePreviewPptxDto {
+  kind: "pptx";
+  revision: string;
+  slideCount: number;
+  slides: FilePreviewPptxSlideDto[];
+}
+
+export interface FilePreviewZipEntryDto {
+  path: string;
+  name: string;
+  directory: boolean;
+  size: number;
+  compressedSize: number;
+  previewKind: FilePreviewKind | null;
+}
+
+export interface FilePreviewZipDto {
+  kind: "zip";
+  revision: string;
+  entryCount: number;
+  totalUncompressedBytes: number;
+  totalCompressedBytes: number;
+  entries: FilePreviewZipEntryDto[];
+  truncated: boolean;
+}
+
+export interface FilePreviewBinaryDto {
+  kind: "binary";
+  revision: string;
+  hexPreview: Array<{ offset: string; hex: string; ascii: string }>;
+}
+
+export type FilePreviewDocumentDto =
+  | FilePreviewDocxDto
+  | FilePreviewPptxDto
+  | FilePreviewZipDto
+  | FilePreviewBinaryDto;
+
+export interface FilePreviewPdfOutlineItemDto {
+  title: string;
+  page: number;
+  children?: FilePreviewPdfOutlineItemDto[];
+}
+
+export interface FilePreviewPdfInfoDto {
+  revision: string;
+  pageCount: number;
+  encrypted: boolean;
+  outline: FilePreviewPdfOutlineItemDto[];
+}
+
+export interface FilePreviewPdfTextDto {
+  revision: string;
+  page: number;
+  text: string;
+  width: number;
+  height: number;
+}
+
+export interface FilePreviewPdfSearchDto {
+  revision: string;
+  query: string;
+  matches: Array<{ page: number; snippet: string; count: number }>;
+  truncated: boolean;
+}
+
+export interface MediaTicketDto {
+  ticket: string;
+  expiresAt: number;
+}

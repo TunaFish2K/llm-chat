@@ -4,14 +4,16 @@ import { offlineStore } from "../../lib/offline-history";
 import { useStore } from "../../lib/store";
 /** Small shared pieces of the conversation surface. */
 import type { ReactNode } from "react";
-import { Check, Clipboard, Copy, Download, FileText, Share } from "lucide-react";
+import { Check, Clipboard, Copy, Download, Eye, Share } from "lucide-react";
 import type { AgentSummaryDto, FileAssetDto, ImageAssetDto } from "@llm-chat/contracts";
 import { toast, toastError } from "../../lib/app-state";
+import { openAssetFilePreview } from "../../lib/file-preview";
 import { openImagePreview } from "../../lib/image-preview";
 import { canShareFile, downloadAsset, shareAsset, type AssetSource } from "../../lib/asset-file";
 import { formatBytes } from "../../lib/format";
 import { assetUrl, thumbnailUrl } from "../../lib/server-channel";
 import { ChannelImg } from "../ChannelImg";
+import { fileBadgeLabel, FileKindIcon } from "../files/file-icons";
 
 export function AgentAvatar({
   agent,
@@ -100,9 +102,27 @@ export function AssetGallery({ assets }: { assets: FileAssetDto[] }) {
         <div className="message-files">
           {files.map((asset) => (
             <div key={asset.id} className="message-file-row">
-              <a className="message-file" href={assetUrl(asset.url)} download={asset.fileName}>
-                <FileText size={18} aria-hidden="true" />
-                <span><strong>{asset.fileName}</strong><small>{formatBytes(asset.byteSize)}</small></span>
+              <button
+                type="button"
+                className="message-file"
+                onClick={() => openAssetFilePreview(asset, files)}
+                aria-label={t("FilePreview.preview_named", { value1: asset.fileName })}
+                title={t("FilePreview.preview_named", { value1: asset.fileName })}
+              >
+                <FileKindIcon fileName={asset.fileName} size={18} />
+                <span>
+                  <strong>{asset.fileName}</strong>
+                  <small>{fileBadgeLabel(asset.fileName)} · {formatBytes(asset.byteSize)}</small>
+                </span>
+                <Eye size={16} className="message-file-eye" aria-hidden="true" />
+              </button>
+              <a
+                className="message-file-share"
+                href={assetUrl(asset.url)}
+                download={asset.fileName}
+                aria-label={t("ImagePreview.download_named", { value1: asset.fileName })}
+                title={t("FilePreview.download")}
+              >
                 <Download size={16} aria-hidden="true" />
               </a>
               {canShareFile(asset.fileName, asset.mimeType) ? <button type="button" className="message-file-share"
