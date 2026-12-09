@@ -1213,3 +1213,15 @@ button.trajectory-step {
 
 .selection-hit-area { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; cursor: pointer; flex-shrink: 0; }
 @media (pointer: coarse), (max-width: 767px) { .selection-hit-area { min-width: 44px; min-height: 44px; } }
+
+/* ACP management & editor primitives ------------------------------------ */
+.acp-avatar-row { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-3); }
+.acp-avatar-preview { width: 64px; height: 64px; flex: 0 0 64px; font-size: 24px; }
+.acp-avatar-actions { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.acp-avatar-actions > p { margin: 0; }
+.acp-section-footer { margin-top: var(--space-3); }
+.acp-policy-table { margin-top: var(--space-3); }
+.acp-terminal-urls { display: flex; flex-direction: column; gap: 4px; margin-bottom: var(--space-2); }
+.acp-terminal-output { max-height: 240px; overflow: auto; white-space: pre-wrap; }
+.acp-terminal-input-row { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.acp-terminal-input-row .input { flex: 1; min-width: 0; }

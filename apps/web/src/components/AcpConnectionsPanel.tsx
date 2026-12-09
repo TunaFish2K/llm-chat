@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, RefreshCw, TerminalSquare } from "lucide-react";
+import { Pencil, Plug, Plus, RefreshCw, TerminalSquare, Trash2 } from "lucide-react";
 import {
   acpPreset,
   acpPresetDefinitions,
@@ -11,8 +11,10 @@ import { endpoints } from "../lib/api";
 import { appStore, refreshAcpProfiles, toast, toastError } from "../lib/app-state";
 import { useErrorState } from "../lib/error-display";
 import { localized, t, useLocale } from "../lib/i18n";
+import { Presence } from "../lib/motion";
 import { useStore } from "../lib/store";
 import { ConfirmModal, EmptyState, Field, Modal, Switch } from "../lib/ui";
+import { IconButton } from "./ui";
 
 export function AcpConnectionsPanel() {
   useLocale();
@@ -59,10 +61,7 @@ export function AcpConnectionsPanel() {
   return (
     <div className="card" data-testid="acp-connections-panel">
       <header className="management-card-header">
-        <div>
-          <h3>{t("acp.section_title")}</h3>
-          <p className="small muted">{t("acp.section_hint")}</p>
-        </div>
+        <h3 className="list-row-title">{t("acp.section_title")}</h3>
         <div className="list-row-actions">
           <button className="btn small primary" type="button" onClick={() => setEditing("new")}>
             <Plus size={14} aria-hidden="true" />
@@ -70,6 +69,7 @@ export function AcpConnectionsPanel() {
           </button>
         </div>
       </header>
+      <p className="small muted">{t("acp.section_hint")}</p>
 
       {profiles.length === 0 ? (
         <EmptyState title={t("acp.no_profiles")} hint={t("acp.no_profiles_hint")} />
@@ -79,22 +79,21 @@ export function AcpConnectionsPanel() {
           const hasTerminalAuth = Boolean(caps?.authMethods.some((item) => item.type === "terminal"));
           const probing = probingId === profile.id;
           const modelCount = caps?.configOptions?.find((opt) => opt.category === "model" || opt.id === "model")?.options.length ?? 0;
+          const presetLabel = acpPreset(profile.preset).label;
 
           return (
             <div className="list-row" key={profile.id}>
               <div className="list-row-content">
                 <div className="list-row-title">
                   <strong>{profile.name}</strong>
-                  <span className="tag">{acpPreset(profile.preset).label}</span>
-                  {profile.enabled
-                    ? <span className="tag ok">{t("SettingsView.enabled")}</span>
-                    : <span className="tag">{t("SettingsView.disabled")}</span>}
+                  {presetLabel !== profile.name ? <span className="meta">{presetLabel}</span> : null}
+                  {!profile.enabled ? <span className="meta">{t("SettingsView.disabled")}</span> : null}
+                  {modelCount > 0 ? <span className="meta">{modelCount} models</span> : null}
                   {caps ? (
-                    <span className="tag">
+                    <span className="meta">
                       {caps.sshSession ? t("acp.ssh_session_yes") : t("acp.ssh_session_no")}
                     </span>
                   ) : null}
-                  {modelCount > 0 ? <span className="tag ok">{modelCount} models</span> : null}
                 </div>
                 <div className="sub mono">
                   {profile.command}{profile.args.length ? ` ${profile.args.join(" ")}` : ""}
@@ -113,7 +112,7 @@ export function AcpConnectionsPanel() {
                   </div>
                 ) : null}
                 {profile.lastError ? (
-                  <div className="sub" style={{ color: "var(--danger)" }}>{profile.lastError}</div>
+                  <div className="sub text-danger">{profile.lastError}</div>
                 ) : null}
               </div>
               <div className="list-row-actions">
@@ -121,50 +120,58 @@ export function AcpConnectionsPanel() {
                   type="button"
                   className="btn small"
                   disabled={probing}
-                  onClick={() => void probe(profile, false)}
-                >
-                  <RefreshCw size={13} className={probing ? "spin" : undefined} aria-hidden="true" />
-                  {probing ? t("acp.probing") : t("acp.probe")}
-                </button>
-                <button
-                  type="button"
-                  className="btn small"
-                  disabled={probing}
                   onClick={() => void probe(profile, true)}
                 >
-                  {t("acp.probe_models")}
+                  <RefreshCw size={13} className={probing ? "spin" : undefined} aria-hidden="true" />
+                  {probing ? t("acp.probing") : t("acp.probe_models")}
                 </button>
-                {hasTerminalAuth || !caps ? (
-                  <button
-                    type="button"
-                    className="btn small"
+                <span className="row-actions-quiet">
+                  <IconButton
+                    label={t("acp.probe")}
                     disabled={probing}
-                    onClick={() => void startTerminalAuth(profile)}
+                    onClick={() => void probe(profile, false)}
                   >
-                    <TerminalSquare size={13} aria-hidden="true" />
-                    {t("acp.terminal_login")}
-                  </button>
-                ) : null}
-                <button type="button" className="btn small" onClick={() => setEditing(profile)}>
-                  {t("SettingsView.edit")}
-                </button>
-                <button type="button" className="btn small danger" onClick={() => setDeleting(profile)}>
-                  {t("WorkspaceSidebar.delete_2")}
-                </button>
+                    <Plug size={15} />
+                  </IconButton>
+                  {hasTerminalAuth || !caps ? (
+                    <IconButton
+                      label={t("acp.terminal_login")}
+                      disabled={probing}
+                      onClick={() => void startTerminalAuth(profile)}
+                    >
+                      <TerminalSquare size={15} />
+                    </IconButton>
+                  ) : null}
+                  <IconButton
+                    label={t("SettingsView.edit")}
+                    disabled={probing}
+                    onClick={() => setEditing(profile)}
+                  >
+                    <Pencil size={15} />
+                  </IconButton>
+                  <IconButton
+                    label={t("WorkspaceSidebar.delete_2")}
+                    danger
+                    disabled={probing}
+                    onClick={() => setDeleting(profile)}
+                  >
+                    <Trash2 size={15} />
+                  </IconButton>
+                </span>
               </div>
             </div>
           );
         })
       )}
 
-      {editing ? (
+      <Presence>{editing ? (
         <AcpProfileEditor
           profile={editing === "new" ? null : editing}
           onClose={() => setEditing(null)}
         />
-      ) : null}
+      ) : null}</Presence>
 
-      {deleting ? (
+      <Presence>{deleting ? (
         <ConfirmModal
           title={t("ConnectionsView.delete_connection", { value1: deleting.name })}
           message={t("acp.section_hint")}
@@ -179,9 +186,9 @@ export function AcpConnectionsPanel() {
               .catch(toastError);
           }}
         />
-      ) : null}
+      ) : null}</Presence>
 
-      {authModal ? (
+      <Presence>{authModal ? (
         <AcpTerminalAuthModal
           profile={authModal.profile}
           initialSession={authModal.session}
@@ -192,7 +199,7 @@ export function AcpConnectionsPanel() {
             void probe(target, true);
           }}
         />
-      ) : null}
+      ) : null}</Presence>
     </div>
   );
 }
@@ -216,7 +223,7 @@ function AcpProfileEditor({
   const [name, setName] = useState(profile?.name ?? initialPreset.label);
   const [command, setCommand] = useState(profile?.command ?? initialPreset.command);
   const [argsText, setArgsText] = useState((profile?.args ?? [...initialPreset.args]).join("\n"));
-  const [envText, setEnvText] = useState("");
+  const [envPairs, setEnvPairs] = useState<Array<{ name: string; value: string }>>([]);
   const [enabled, setEnabled] = useState(profile?.enabled ?? true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useErrorState(null);
@@ -237,11 +244,9 @@ function AcpProfileEditor({
     try {
       const args = argsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       const envEntries: Record<string, string> = {};
-      const envLines = envText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-      for (const line of envLines) {
-        const idx = line.indexOf("=");
-        if (idx <= 0) throw new Error(`Invalid environment variable entry: ${line}`);
-        envEntries[line.slice(0, idx).trim()] = line.slice(idx + 1);
+      for (const pair of envPairs) {
+        const key = pair.name.trim();
+        if (key) envEntries[key] = pair.value;
       }
 
       if (profile) {
@@ -251,7 +256,7 @@ function AcpProfileEditor({
           command: command.trim(),
           args,
           enabled,
-          ...(envLines.length > 0 ? { env: envEntries } : {})
+          ...(Object.keys(envEntries).length > 0 ? { env: envEntries } : {})
         });
       } else {
         await endpoints.createAcpProfile({
@@ -290,7 +295,7 @@ function AcpProfileEditor({
         </>
       }
     >
-      {error ? <p role="alert" style={{ color: "var(--danger)" }}>{error}</p> : null}
+      {error ? <p role="alert" className="text-danger">{error}</p> : null}
       <div className="grid-2">
         <Field label={t("acp.preset")} htmlFor="acp-preset">
           <select
@@ -333,17 +338,54 @@ function AcpProfileEditor({
       </Field>
       <Field
         label={t("acp.env")}
-        htmlFor="acp-env"
-        hint={profile && profile.envNames.length > 0 ? `Existing: ${profile.envNames.join(", ")}` : undefined}
+        inlineHint
+        hint={
+          profile && profile.envNames.length > 0
+            ? t("SettingsView.currently_configured_leave_blank_to_keep_existing_values", { value1: profile.envNames.join(", ") })
+            : undefined
+        }
       >
-        <textarea
-          id="acp-env"
-          className="textarea mono"
-          rows={3}
-          placeholder="KEY=VALUE"
-          value={envText}
-          onChange={(event) => setEnvText(event.target.value)}
-        />
+        <div className="kv-rows">
+          {envPairs.map((pair, index) => (
+            <div className="kv-row" key={index}>
+              <input
+                className="input mono"
+                placeholder="KEY"
+                aria-label={`${t("acp.env")} ${index + 1}`}
+                value={pair.name}
+                onChange={(event) =>
+                  setEnvPairs(envPairs.map((item, i) => (i === index ? { ...item, name: event.target.value } : item)))
+                }
+              />
+              <input
+                className="input mono"
+                placeholder={t("SettingsView.value")}
+                aria-label={`${t("SettingsView.value")} ${index + 1}`}
+                value={pair.value}
+                onChange={(event) =>
+                  setEnvPairs(envPairs.map((item, i) => (i === index ? { ...item, value: event.target.value } : item)))
+                }
+              />
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setEnvPairs(envPairs.filter((_, i) => i !== index))}
+              >
+                {t("SettingsView.remove")}
+              </button>
+            </div>
+          ))}
+          <div>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => setEnvPairs([...envPairs, { name: "", value: "" }])}
+            >
+              <Plus size={13} aria-hidden="true" />
+              {t("acp.env")}
+            </button>
+          </div>
+        </div>
       </Field>
       <Switch label={t("SettingsView.enable")} checked={enabled} onChange={setEnabled} />
     </Modal>
@@ -412,22 +454,20 @@ function AcpTerminalAuthModal({
     >
       <p className="small muted">{t("acp.terminal_login_hint")}</p>
       {session.urls.length > 0 ? (
-        <div className="field">
+        <div className="acp-terminal-urls">
           {session.urls.map((url) => (
-            <div key={url} style={{ marginBottom: 4 }}>
-              <a className="link-button mono" href={url} target="_blank" rel="noopener noreferrer">
-                {url}
-              </a>
-            </div>
+            <a key={url} className="link-button mono" href={url} target="_blank" rel="noopener noreferrer">
+              {url}
+            </a>
           ))}
         </div>
       ) : null}
-      <pre className="code-block mono" style={{ maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap" }}>
+      <pre className="code-block mono acp-terminal-output">
         {session.output || "…"}
       </pre>
-      {session.error ? <p role="alert" style={{ color: "var(--danger)" }}>{session.error}</p> : null}
+      {session.error ? <p role="alert" className="text-danger">{session.error}</p> : null}
       {session.status === "running" ? (
-        <div className="inline-row" style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <div className="acp-terminal-input-row">
           <input
             className="input mono"
             placeholder={t("acp.terminal_login_code_placeholder")}

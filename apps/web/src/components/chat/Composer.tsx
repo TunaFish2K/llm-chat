@@ -1,7 +1,7 @@
 import { readSubmission, saveSubmission, submissionStore, waitForSubmission, type Submission, type SubmissionActions } from "../../lib/submission";
 import { PopoverLayer, Presence } from "../../lib/motion";
 import { useEscapeAction } from "../../lib/mobile-navigation";
-import { MAX_ATTACHMENTS_PER_MESSAGE, agentRuntime, effectiveReasoningSelection, legacyReasoningSelection, type AcpConfigOptionDto, type ReasoningSelection } from "@llm-chat/contracts";
+import { MAX_ATTACHMENTS_PER_MESSAGE, agentRuntime, effectiveReasoningSelection, legacyReasoningSelection, type ReasoningSelection } from "@llm-chat/contracts";
 import { errorDisplayMessage, useErrorState } from "../../lib/error-display";
 import { t, useLocale, localized } from "../../lib/i18n";
 import { offlineStore } from "../../lib/offline-history";
@@ -9,6 +9,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type Keybo
 import { createPortal } from "react-dom";
 import { Popover } from "radix-ui";
 import {
+  Check,
   FolderOpen,
   Drama,
   Gauge,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Send,
   Settings2,
+  SlidersHorizontal,
   Zap,
   Wrench,
   X
@@ -44,7 +46,8 @@ import { CancelGenerationButton, useCancelGeneration } from "./CancelGenerationB
 import { ModelPicker } from "./ModelPicker";
 import { AgentPicker } from "./AgentPicker";
 import { AttachmentMenu, AttachmentList, useAttachments } from "./AttachmentEditor";
-import { ReasoningPicker } from "./ReasoningPicker";
+import { DiscreteLevelPicker, ReasoningPicker } from "./ReasoningPicker";
+import { AcpModelPicker, findAcpConfigOption, resolveAcpModelDisplay } from "../AcpModelPicker";
 import { useMessageQueue, MessageQueueList } from "./MessageQueueList";
 import { useComposerLayout } from "./useComposerLayout";
 import { useHoldSend } from "./useHoldSend";
@@ -68,6 +71,7 @@ export const Composer = memo(function Composer({
   greetingIndex,
   onGreetingIndexChange,
   onPreviewAgentChange,
+  onPreviewModelChange,
   compacting,
   canCompact,
   onCompact,
@@ -88,6 +92,7 @@ export const Composer = memo(function Composer({
   greetingIndex: number;
   onGreetingIndexChange: (index: number) => void;
   onPreviewAgentChange: (agentId: string | null) => void;
+  onPreviewModelChange?: (label: string | null) => void;
   compacting: boolean;
   canCompact: boolean;
   onCompact: () => void;
@@ -121,16 +126,21 @@ export const Composer = memo(function Composer({
       ? { ...overrides, modelId: remembered.id } : overrides;
   };
   const explicitNewModel = useRef(Boolean(initialDraft && Object.hasOwn(initialDraft.overrides, "modelId")));
+  const explicitNewWorkspace = useRef(Boolean(
+    initialDraft && (initialDraft.workspace !== null || initialDraft.text || initialDraft.attachments.length)
+  ));
   const [text, setText] = useState(initialDraft?.text ?? conversation?.draft ?? "");
   const [newAgentId, setNewAgentId] = useState<string | null>(initialDraft?.agentId ?? null);
   const [newOverrides, setNewOverrides] = useState<ConversationExecutionOverrides>(() =>
     initialOverrides(initialDraft?.agentId ?? null, initialDraft?.overrides));
-  const [newWorkspace, setNewWorkspace] = useState<string | null>(initialDraft ? initialDraft.workspace : settings?.lastWorkspacePath ?? null);
+  const [newWorkspace, setNewWorkspace] = useState<string | null>(
+    explicitNewWorkspace.current ? initialDraft!.workspace : settings?.lastWorkspacePath ?? null
+  );
   const [pickingWorkspace, setPickingWorkspace] = useState(false);
   const [editingOverrides, setEditingOverrides] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [typographyOpen, setTypographyOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<"menu" | "typography" | "acp-mode">("menu");
   const inputAreaRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
@@ -160,11 +170,18 @@ export const Composer = memo(function Composer({
     ? acpProfiles.find((profile) => profile.id === effectiveAgent?.execution.acp?.profileId)
     : undefined;
   const acpConfigOptions = acpProfile?.detectedCapabilities?.configOptions ?? [];
+  const acpModelOption = findAcpConfigOption(acpConfigOptions, "model");
+  const acpEffortOption = findAcpConfigOption(acpConfigOptions, "thought_level");
+  const acpModeOption = findAcpConfigOption(acpConfigOptions, "mode");
   const selectableAgents = useMemo(() => {
     if (!conversation) return agents;
     if (isAcpConversation) return agents.filter((agent) => agent.id === effectiveAgentId);
     return agents.filter((agent) => agentRuntime(agent.execution) !== "acp");
   }, [agents, conversation, isAcpConversation, effectiveAgentId]);
+  useEffect(() => {
+    if (conversation || explicitNewWorkspace.current || newWorkspace !== null || !settings?.lastWorkspacePath) return;
+    setNewWorkspace(settings.lastWorkspacePath);
+  }, [conversation?.id, newWorkspace, settings?.lastWorkspacePath]);
   useEffect(() => {
     if (conversation || text || attachments.length || explicitNewModel.current) return;
     setNewOverrides((current) => {
@@ -221,13 +238,51 @@ export const Composer = memo(function Composer({
         .filter((reply) => reply.enabled)
     : [];
 
+  const acpModelDisplay = isAcpAgent
+    ? resolveAcpModelDisplay(acpProfile, effectiveAgent?.execution.acp, overrides.acpModelValue)
+    : { value: null, label: null };
+  const previewModelLabel = isAcpAgent ? acpModelDisplay.label : effectiveModel?.displayName ?? null;
+
+  const acpEffortInheritedValue = effectiveAgent?.execution.acp?.defaultEffortValue ?? acpEffortOption?.currentValue ?? null;
+  const acpEffortEffectiveValue = overrides.acpEffortValue || acpEffortInheritedValue;
+  const acpEffortEffectiveLabel = acpEffortOption?.options.find((item) => item.value === acpEffortEffectiveValue)?.name
+    ?? acpEffortEffectiveValue
+    ?? t("acp.follow_backend_default");
+  const acpEffortInheritedLabel = effectiveAgent?.execution.acp?.defaultEffortValue
+    ? t("dialogs.follow_agent", {
+        value1: acpEffortOption?.options.find((item) => item.value === effectiveAgent.execution.acp?.defaultEffortValue)?.name
+          ?? effectiveAgent.execution.acp.defaultEffortValue
+      })
+    : t("acp.follow_backend_default");
+  const acpEffortLevels = useMemo(() => {
+    if (!acpEffortOption?.options.length) return [];
+    return [
+      { key: "", label: acpEffortInheritedLabel },
+      ...acpEffortOption.options.map((choice) => ({ key: choice.value, label: choice.name }))
+    ];
+  }, [acpEffortOption, acpEffortInheritedLabel]);
+  const acpEffortActive = Boolean(acpEffortEffectiveValue && !/^(none|off|default|0)$/i.test(acpEffortEffectiveValue));
+
+  const acpModeInheritedValue = effectiveAgent?.execution.acp?.defaultModeValue ?? acpModeOption?.currentValue ?? null;
+  const acpModeEffectiveValue = overrides.acpModeValue || acpModeInheritedValue;
+  const acpModeEffectiveLabel = acpModeOption?.options.find((item) => item.value === acpModeEffectiveValue)?.name
+    ?? acpModeEffectiveValue
+    ?? t("acp.follow_backend_default");
+  const acpModeInheritedLabel = effectiveAgent?.execution.acp?.defaultModeValue
+    ? t("dialogs.follow_agent", {
+        value1: acpModeOption?.options.find((item) => item.value === effectiveAgent.execution.acp?.defaultModeValue)?.name
+          ?? effectiveAgent.execution.acp.defaultModeValue
+      })
+    : t("acp.follow_backend_default");
+
   useEffect(() => {
     if (!isNew) return;
     onPreviewAgentChange(effectiveAgent?.id ?? null);
+    onPreviewModelChange?.(previewModelLabel);
     if (greetings.length && !greetings.some((item) => item.sourceIndex === greetingIndex)) {
       onGreetingIndexChange(greetings[0]!.sourceIndex);
     }
-  }, [isNew, effectiveAgent?.id, greetingIndex, greetings.length]);
+  }, [isNew, effectiveAgent?.id, previewModelLabel, greetingIndex, greetings.length]);
 
   const generating = Boolean(active && active.status !== "waiting-approval" && active.status !== "waiting-continue");
   const stopGeneration = useCancelGeneration(conversation?.id ?? "", active?.id ?? "");
@@ -345,6 +400,7 @@ export const Composer = memo(function Composer({
   const chooseWorkspace = async (path: string | null) => {
     setPickingWorkspace(false);
     if (!conversation) {
+      explicitNewWorkspace.current = true;
       setNewWorkspace(path);
       return;
     }
@@ -654,6 +710,7 @@ export const Composer = memo(function Composer({
           setText(draft.text); setAttachmentSeed(draft.attachments); setNewDraftScope(draft.uploadScopeId ?? `draft:${crypto.randomUUID()}`); setNewAgentId(draft.agentId);
           setNewOverrides(draft.overrides); setNewWorkspace(draft.workspace);
           explicitNewModel.current = Object.hasOwn(draft.overrides, "modelId");
+          explicitNewWorkspace.current = draft.workspace !== null;
           onGreetingIndexChange(draft.greetingIndex);
         }}>{t("Composer.switch_saved_draft")}</button>}
         <div
@@ -692,11 +749,9 @@ export const Composer = memo(function Composer({
                 placeholder={
                   !effectiveAgent
                     ? t("Composer.select_an_agent_first_2")
-                    : acpWorkspaceMissing
-                      ? t("acp.workspace_required_hint")
-                      : !modelAvailable
-                        ? (isAcpAgent ? t("acp.select_profile") : t("Composer.select_a_model_first"))
-                        : t("Composer.type_a_message")
+                    : !modelAvailable
+                      ? (isAcpAgent ? t("acp.select_profile") : t("Composer.select_a_model_first"))
+                      : t("Composer.type_a_message")
                 }
                 value={text}
                 rows={2}
@@ -724,8 +779,9 @@ export const Composer = memo(function Composer({
                 <p className="composer-warning">{t("Composer.this_model_does_not_support_images_and_the_agent_has")}</p>
               ) : null}
               {acpWorkspaceMissing ? (
-                <p className="composer-warning">
-                  {t("acp.workspace_required_hint")}{" "}
+                <p className="composer-warning composer-workspace-notice">
+                  <FolderOpen size={14} aria-hidden="true" />
+                  <span>{t("acp.workspace_required_hint")}</span>
                   <button type="button" className="link-button" onClick={() => setPickingWorkspace(true)}>
                     {t("SettingsView.choose_working_directory")}
                   </button>
@@ -754,13 +810,30 @@ export const Composer = memo(function Composer({
                   ) : null}
 
                   {isAcpAgent ? (
-                    <AcpComposerPickers
-                      options={acpConfigOptions}
-                      overrides={overrides}
-                      defaults={effectiveAgent?.execution.acp}
-                      disabled={controlsDisabled}
-                      onChange={chooseAcpOverride}
-                    />
+                    <>
+                      <AcpModelPicker
+                        appearance="icon"
+                        profile={acpProfile}
+                        option={acpModelOption}
+                        value={overrides.acpModelValue ?? null}
+                        defaultValue={effectiveAgent?.execution.acp?.defaultModelValue ?? null}
+                        disabled={controlsDisabled}
+                        label={t("ModelPicker.select_model")}
+                        onChange={(value) => chooseAcpOverride("acpModelValue", value ?? "")}
+                      />
+
+                      <DiscreteLevelPicker
+                        options={acpEffortLevels}
+                        selectedKey={overrides.acpEffortValue ?? ""}
+                        active={acpEffortActive}
+                        label={t("ReasoningPicker.reasoning_effort", { value1: acpEffortEffectiveLabel })}
+                        title={t("ReasoningPicker.reasoning_effort", { value1: acpEffortEffectiveLabel })}
+                        sliderLabel={acpEffortOption?.name || t("acp.default_effort")}
+                        sliderKey={JSON.stringify([acpProfile?.id, acpEffortLevels])}
+                        disabled={controlsDisabled || acpEffortLevels.length === 0}
+                        onSelect={(value) => chooseAcpOverride("acpEffortValue", value)}
+                      />
+                    </>
                   ) : (
                     <>
                       <ModelPicker
@@ -777,8 +850,8 @@ export const Composer = memo(function Composer({
                     </>
                   )}
 
-                  <Popover.Root modal={false} open={settingsOpen} onOpenChange={(open) => { if (open) setTypographyOpen(false); setSettingsOpen(open); }}>
-                    {typographyOpen ? <Popover.Anchor virtualRef={inputAreaRef} /> : null}
+                  <Popover.Root modal={false} open={settingsOpen} onOpenChange={(open) => { if (open) setSettingsView("menu"); setSettingsOpen(open); }}>
+                    {settingsView === "typography" ? <Popover.Anchor virtualRef={inputAreaRef} /> : null}
                     <Popover.Trigger asChild><button type="button" className="chip composer-settings-trigger"
                       data-has-overrides={Object.keys(overrides).length > 0 || undefined}
                       aria-label={t("Composer.more_settings")} title={t("Composer.more_settings")}>
@@ -787,13 +860,50 @@ export const Composer = memo(function Composer({
                     </button></Popover.Trigger>
                     <Popover.Portal><Popover.Content className="composer-more-popover composer-settings-popover" side="top" align="start" sideOffset={10}
                       inert={!settingsOpen ? true : undefined} aria-hidden={!settingsOpen || undefined}
-                      onInteractOutside={(event) => { if (typographyOpen) event.preventDefault(); }}><PopoverLayer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-                      {typographyOpen ? <>
-                        <div className="chat-typography-heading"><button type="button" onClick={() => setTypographyOpen(false)}>{t("Composer.back")}</button><strong>{t("SettingsView.chat_typography")}</strong>
+                      onInteractOutside={(event) => { if (settingsView === "typography") event.preventDefault(); }}><PopoverLayer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+                      {settingsView === "typography" ? <>
+                        <div className="chat-typography-heading"><button type="button" onClick={() => setSettingsView("menu")}>{t("Composer.back")}</button><strong>{t("SettingsView.chat_typography")}</strong>
                           <button type="button" aria-label={t("Composer.close_typography_settings")} onClick={() => setSettingsOpen(false)}><X size={18} /></button></div>
                         <ChatTypographySettings />
+                      </> : settingsView === "acp-mode" && acpModeOption ? <>
+                        <div className="chat-typography-heading">
+                          <button type="button" onClick={() => setSettingsView("menu")}>{t("Composer.back")}</button>
+                          <strong>{t("acp.default_mode")}</strong>
+                          <button type="button" aria-label={t("Composer.close_typography_settings")} onClick={() => setSettingsOpen(false)}><X size={18} /></button>
+                        </div>
+                        <div className="composer-mode-list" role="listbox" aria-label={t("acp.default_mode")}>
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={!overrides.acpModeValue}
+                            data-selected={!overrides.acpModeValue || undefined}
+                            onClick={() => { chooseAcpOverride("acpModeValue", ""); setSettingsOpen(false); }}
+                          >
+                            <span><strong>{acpModeInheritedLabel}</strong></span>
+                            {!overrides.acpModeValue ? <Check size={15} aria-hidden="true" /> : null}
+                          </button>
+                          {acpModeOption.options.map((choice) => {
+                            const selected = overrides.acpModeValue === choice.value;
+                            return (
+                              <button
+                                key={choice.value}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                data-selected={selected || undefined}
+                                onClick={() => { chooseAcpOverride("acpModeValue", choice.value); setSettingsOpen(false); }}
+                              >
+                                <span>
+                                  <strong>{choice.name}</strong>
+                                  {choice.description ? <small>{choice.description}</small> : null}
+                                </span>
+                                {selected ? <Check size={15} aria-hidden="true" /> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </> : <>
-                      <button type="button" onClick={() => setTypographyOpen(true)}><span><strong>{t("SettingsView.chat_typography")}</strong><small>{t("Composer.font_size_letter_spacing_and_line_height")}</small></span></button>
+                      <button type="button" onClick={() => setSettingsView("typography")}><span><strong>{t("SettingsView.chat_typography")}</strong><small>{t("Composer.font_size_letter_spacing_and_line_height")}</small></span></button>
                       {toolbar.foldAgent ? <AgentPicker menuItem agents={selectableAgents} value={effectiveAgentId} disabled={controlsDisabled || isAcpConversation}
                         title={isAcpConversation ? t("acp.workspace_locked_hint") : undefined}
                         onChange={(id) => { setSettingsOpen(false); chooseAgent(id); }} /> : null}
@@ -801,20 +911,36 @@ export const Composer = memo(function Composer({
                         type="button"
                         aria-label={t("SettingsView.choose_working_directory")}
                         title={isAcpConversation ? t("acp.workspace_locked_hint") : undefined}
+                        data-warning={acpWorkspaceMissing || undefined}
                         onClick={() => { setSettingsOpen(false); setPickingWorkspace(true); }}
                         disabled={controlsDisabled || isAcpConversation}
                       >
                         <FolderOpen size={18} />
                         <span>
                           <strong>{t("SettingsView.working_directory")}</strong>
-                          <small>{workspace ?? t("Composer.not_selected")}{isAcpConversation ? ` · ${t("acp.workspace_locked_hint")}` : ""}</small>
+                          <small>{workspace ?? (acpWorkspaceMissing ? t("acp.workspace_required_hint") : t("Composer.not_selected"))}{isAcpConversation ? ` · ${t("acp.workspace_locked_hint")}` : ""}</small>
                         </span>
                       </button>
-                      {!isAcpAgent ? (
+                      {isAcpAgent ? (
+                        acpModeOption && acpModeOption.options.length > 0 ? (
+                          <button
+                            type="button"
+                            aria-label={t("acp.default_mode")}
+                            onClick={() => setSettingsView("acp-mode")}
+                            disabled={controlsDisabled}
+                          >
+                            <SlidersHorizontal size={18} />
+                            <span>
+                              <strong>{t("acp.default_mode")}</strong>
+                              <small>{acpModeEffectiveLabel}</small>
+                            </span>
+                          </button>
+                        ) : null
+                      ) : (
                         <button type="button" data-execution-settings aria-label={t("Composer.advanced_execution_settings")} onClick={() => { setSettingsOpen(false); setEditingOverrides(true); }} disabled={controlsDisabled}>
                           <Settings2 size={18} /><span><strong>{t("Composer.advanced_execution_settings")}</strong><small>{Object.keys(overrides).length ? t("Composer.overrides", { count: Number((Object.keys(overrides).length)), value1: (Object.keys(overrides).length) }) : t("dialogs.follow_agent_2")}</small></span>
                         </button>
-                      ) : null}
+                      )}
                       </>}
                     </Popover.Content></Popover.Portal>
                   </Popover.Root>
@@ -919,65 +1045,6 @@ export const Composer = memo(function Composer({
     </div>
   );
 });
-
-function AcpComposerPickers({
-  options,
-  overrides,
-  defaults,
-  disabled,
-  onChange
-}: {
-  options: AcpConfigOptionDto[];
-  overrides: ConversationExecutionOverrides;
-  defaults?: {
-    defaultModelValue?: string | null;
-    defaultEffortValue?: string | null;
-    defaultModeValue?: string | null;
-  } | undefined;
-  disabled: boolean;
-  onChange: (key: "acpModelValue" | "acpEffortValue" | "acpModeValue", value: string) => void;
-}) {
-  useLocale();
-  const specs: Array<{
-    category: string;
-    key: "acpModelValue" | "acpEffortValue" | "acpModeValue";
-    label: string;
-    defaultVal: string | null | undefined;
-  }> = [
-    { category: "model", key: "acpModelValue", label: t("acp.default_model"), defaultVal: defaults?.defaultModelValue },
-    { category: "thought_level", key: "acpEffortValue", label: t("acp.default_effort"), defaultVal: defaults?.defaultEffortValue },
-    { category: "mode", key: "acpModeValue", label: t("acp.default_mode"), defaultVal: defaults?.defaultModeValue }
-  ];
-
-  return (
-    <>
-      {specs.map(({ category, key, label, defaultVal }) => {
-        const option = options.find((item) => item.category === category || item.id === category);
-        if (!option || option.options.length === 0) return null;
-        const current = overrides[key] ?? "";
-        const inheritedLabel = defaultVal
-          ? (option.options.find((choice) => choice.value === defaultVal)?.name ?? defaultVal)
-          : (option.options.find((choice) => choice.value === option.currentValue)?.name ?? t("acp.follow_backend_default"));
-        return (
-          <select
-            key={key}
-            className="chip acp-config-select"
-            aria-label={label}
-            title={label}
-            disabled={disabled}
-            value={current}
-            onChange={(event) => onChange(key, event.target.value)}
-          >
-            <option value="">{inheritedLabel}</option>
-            {option.options.map((choice) => (
-              <option key={choice.value} value={choice.value}>{choice.name}</option>
-            ))}
-          </select>
-        );
-      })}
-    </>
-  );
-}
 
 /**
  * Replaces the input while a tool call waits for approval — the reader cannot

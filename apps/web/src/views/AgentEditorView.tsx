@@ -141,7 +141,7 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
         <h2>
           {agent.name}
           {agent.protected ? <span className="meta page-title-meta">{t("SettingsView.built_in")}</span> : null}
-          {isAcp ? <span className="tag accent" style={{ marginLeft: 8 }}>ACP</span> : null}
+          {isAcp ? <span className="meta page-title-meta">ACP</span> : null}
         </h2>
         <div className="actions">
           <button className="btn" onClick={() => navigate(routes.agents())}>{t("AgentEditorView.back_to_list")}</button>
@@ -151,7 +151,13 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
         </div>
       </div>
       {isAcp ? (
-        <AcpAgentEditor agent={agent} mutate={mutate} catalog={catalog} skills={skills} />
+        <AcpAgentEditor
+          agent={agent}
+          mutate={mutate}
+          onChanged={(next) => { setAgent(next); agentResource.setData(next); }}
+          catalog={catalog}
+          skills={skills}
+        />
       ) : (
         <>
       <div className="tabs" role="tablist">

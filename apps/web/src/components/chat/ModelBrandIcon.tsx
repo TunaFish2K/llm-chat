@@ -43,6 +43,12 @@ const providerIcons: Record<string, typeof OpenAI> = {
   stability: Stability, cohere: Cohere, openrouter: OpenRouter, perplexity: Perplexity
 };
 
+const acpPresetIcons: Record<string, typeof OpenAI> = {
+  antigravity: Gemini,
+  codex: OpenAI,
+  "claude-code": Claude
+};
+
 export function resolveModelIcon(model?: Pick<ModelDto, "modelKey" | "displayName" | "catalogMetadata">, connection?: Pick<ConnectionDto, "providerId">) {
   if (!model) return Cpu;
   for (const candidate of [model.catalogMetadata?.modelId, model.modelKey, model.catalogMetadata?.family, model.displayName]) {
@@ -54,10 +60,29 @@ export function resolveModelIcon(model?: Pick<ModelDto, "modelKey" | "displayNam
     ?? providerIcons[connection?.providerId ?? ""] ?? Cpu;
 }
 
+export function resolveAcpBrandIcon(modelKey?: string | null, displayName?: string | null, preset?: string | null) {
+  for (const candidate of [modelKey, displayName]) {
+    if (!candidate) continue;
+    const match = modelIcons.find(([pattern]) => pattern.test(candidate));
+    if (match) return match[1];
+  }
+  return (preset ? acpPresetIcons[preset] : undefined) ?? Cpu;
+}
+
 export function ModelBrandIcon({ model, connection, size = 20 }: {
   model?: Pick<ModelDto, "modelKey" | "displayName" | "catalogMetadata"> | undefined;
   connection?: Pick<ConnectionDto, "providerId"> | undefined; size?: number;
 }) {
   const Icon = resolveModelIcon(model, connection);
+  return <span className="model-brand-icon" data-brand={Icon === Kimi ? "kimi" : undefined} aria-hidden="true"><Icon size={size} /></span>;
+}
+
+export function AcpModelBrandIcon({ modelKey, displayName, preset, size = 20 }: {
+  modelKey?: string | null | undefined;
+  displayName?: string | null | undefined;
+  preset?: string | null | undefined;
+  size?: number;
+}) {
+  const Icon = resolveAcpBrandIcon(modelKey, displayName, preset);
   return <span className="model-brand-icon" data-brand={Icon === Kimi ? "kimi" : undefined} aria-hidden="true"><Icon size={size} /></span>;
 }

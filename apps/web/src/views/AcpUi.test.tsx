@@ -1,9 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { agentRoleplayConfigSchema, type AcpProfileDto, type AgentDto } from "@llm-chat/contracts";
 import { endpoints } from "../lib/api";
 import { appStore } from "../lib/app-state";
 import { AgentEditorView } from "./AgentEditorView";
+import { ChatView } from "./ChatView";
 import { Composer } from "../components/chat/Composer";
 import { makeAgent, makeConversation, makeModel, makeSettings } from "../../test/fixtures";
 
@@ -30,9 +32,36 @@ const mockProfile: AcpProfileDto = {
     imageInput: true,
     authMethods: [{ id: "terminal-login", name: "Terminal Login", type: "terminal", args: ["--login"] }],
     configOptions: [
-      { id: "model", category: "model", name: "Model", currentValue: "gemini-3-pro", options: [{ value: "gemini-3-pro", name: "Gemini 3 Pro" }] },
-      { id: "thought_level", category: "thought_level", name: "Thinking", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
-      { id: "mode", category: "mode", name: "Mode", currentValue: "default", options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] }
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue: "gemini-3-pro",
+        options: [
+          { value: "gemini-3-pro", name: "Gemini 3 Pro" },
+          { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }
+        ]
+      },
+      {
+        id: "thought_level",
+        category: "thought_level",
+        name: "Thinking",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" }
+        ]
+      },
+      {
+        id: "mode",
+        category: "mode",
+        name: "Mode",
+        currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "auto", name: "Auto" }
+        ]
+      }
     ],
     probedAt: 1
   },
@@ -62,8 +91,9 @@ function makeAcpAgentSummary() {
   };
 }
 
-describe("ACP Web UI boundaries", () => {
-  it("renders only the 5 clean ACP tabs in AgentEditorView without roleplay or character card tabs", async () => {
+describe("ACP Web UI boundaries and design alignment", () => {
+  it("renders the 5 clean ACP tabs with avatar upload and shared AcpModelPicker field trigger", async () => {
+    const user = userEvent.setup();
     const acpSummary = makeAcpAgentSummary();
     const acpFull: AgentDto = {
       ...acpSummary,
@@ -108,9 +138,69 @@ describe("ACP Web UI boundaries", () => {
     expect(screen.queryByRole("tab", { name: "角色卡" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "角色扮演" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "执行设置" })).not.toBeInTheDocument();
+
+    // 2A: Avatar upload is available inside basic tab
+    expect(screen.getByRole("button", { name: "上传 PNG 头像" })).toBeInTheDocument();
+
+    // Switch to ACP backend tab -> uses shared .model-field-trigger instead of raw <select>
+    await user.click(screen.getByRole("tab", { name: "ACP 后端" }));
+    const modelFieldTrigger = screen.getByRole("button", { name: "默认 ACP 模型" });
+    expect(modelFieldTrigger).toHaveClass("model-field-trigger");
+    expect(modelFieldTrigger.querySelector(".model-brand-icon")).not.toBeNull();
   });
 
-  it("requires a workspace for new ACP chats, shows ACP config pickers, and locks existing ACP conversations", () => {
+  it("aligns welcome model pill and 4-icon composer toolbar (no raw selects) with normal agents", async () => {
+    const user = userEvent.setup();
+    const llmAgent = makeAgent({ id: "agent-llm", name: "标准助手" });
+    const acpAgent = makeAcpAgentSummary();
+    appStore.set({
+      settings: makeSettings({ defaultAgentId: acpAgent.id, lastAgentId: acpAgent.id, lastWorkspacePath: null }),
+      agents: [llmAgent, acpAgent],
+      acpProfiles: [mockProfile],
+      connections: [],
+      models: [makeModel()],
+      conversations: []
+    });
+
+    const { container } = render(<ChatView conversationId={null} />);
+
+    // Welcome screen displays the same .welcome-model-pill for ACP agents
+    const welcomePill = container.querySelector(".welcome-model-pill");
+    expect(welcomePill).not.toBeNull();
+    expect(welcomePill?.textContent).toBe("Gemini 3 Pro");
+
+    // Composer left toolbar keeps exact 4 icon buttons and ZERO native <select> dropdowns
+    const toolScroll = container.querySelector(".composer-tool-scroll");
+    expect(toolScroll).not.toBeNull();
+    expect(toolScroll?.querySelectorAll("select").length).toBe(0);
+    expect(toolScroll?.querySelectorAll(":scope > button").length).toBe(4);
+
+    // Slot 2: shared .model-trigger with brand icon opens .model-picker-popover
+    const modelBtn = screen.getByRole("button", { name: "选择模型" });
+    expect(modelBtn).toHaveClass("model-trigger");
+    expect(modelBtn.querySelector(".model-brand-icon")).not.toBeNull();
+    await user.click(modelBtn);
+    expect(await screen.findByRole("option", { name: /Claude Sonnet 4\.5/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: /Claude Sonnet 4\.5/ }));
+    await waitFor(() => {
+      expect(container.querySelector(".welcome-model-pill")?.textContent).toBe("Claude Sonnet 4.5");
+    });
+
+    // Slot 3: shared .reasoning-trigger opens .reasoning-popover with vertical segmented slider
+    const reasoningBtn = screen.getByRole("button", { name: /推理档位/ });
+    expect(reasoningBtn).toHaveClass("reasoning-trigger");
+    expect(reasoningBtn).toHaveAttribute("data-active", "true");
+    await user.click(reasoningBtn);
+    expect(await screen.findByRole("slider")).toBeInTheDocument();
+
+    // Slot 4 (1A): ACP mode lives inside Settings2 popover
+    await user.click(screen.getByRole("button", { name: "低频设置" }));
+    const modeItem = await screen.findByRole("button", { name: "默认执行模式" });
+    await user.click(modeItem);
+    expect(await screen.findByRole("option", { name: "Auto" })).toBeInTheDocument();
+  });
+
+  it("requires a workspace for new ACP chats and locks existing ACP conversations", () => {
     const llmAgent = makeAgent({ id: "agent-llm", name: "标准助手" });
     const acpAgent = makeAcpAgentSummary();
     appStore.set({
@@ -135,14 +225,18 @@ describe("ACP Web UI boundaries", () => {
       />
     );
 
-    // Requires workspace before sending
     expect(screen.getByText(/请先选择工作目录再向 ACP Agent 发送消息/)).toBeInTheDocument();
-    // Shows ACP model/effort/mode config selects instead of HTTP ModelPicker
-    expect(screen.getByLabelText("默认 ACP 模型")).toBeInTheDocument();
-    expect(screen.getByLabelText("默认思考档位")).toBeInTheDocument();
-    expect(screen.getByLabelText("默认执行模式")).toBeInTheDocument();
+    // Placeholder stays calm so the workspace notice is not duplicated verbatim
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveAttribute("placeholder", "请输入");
 
-    // Existing ACP conversation locks AgentPicker
+    // Async settings bootstrap with lastWorkspacePath hydrates newWorkspace cleanly
+    act(() => {
+      appStore.set({
+        settings: makeSettings({ defaultAgentId: acpAgent.id, lastAgentId: acpAgent.id, lastWorkspacePath: "/tmp/hydrated" })
+      });
+    });
+    expect(screen.queryByText(/请先选择工作目录再向 ACP Agent 发送消息/)).not.toBeInTheDocument();
+
     const acpConv = makeConversation({
       id: "conv-acp",
       agentId: acpAgent.id,

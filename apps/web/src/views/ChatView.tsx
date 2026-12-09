@@ -26,6 +26,7 @@ import { useStore } from "../lib/store";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui";
 import { AgentAvatar } from "../components/chat/atoms";
 import { Composer } from "../components/chat/Composer";
+import { resolveAcpModelDisplay } from "../components/AcpModelPicker";
 import { ConversationHeader, type ConversationView } from "../components/chat/ConversationHeader";
 import { BranchSwitchers, MessageItem, VersionSwitcher, type StreamCallbacks } from "../components/chat/MessageStream";
 import { conversationBranchGroups, greetingBranchContext, resolveConversationRoot } from "../lib/conversation-tree";
@@ -106,6 +107,7 @@ export function ChatView({
   const actionsNode = useRef<HTMLDivElement>(null);
   const [newGreetingIndex, setNewGreetingIndex] = useState(() => readComposerDraft(conversationId ?? null)?.greetingIndex ?? 0);
   const [previewAgentId, setPreviewAgentId] = useState<string | null>(() => readComposerDraft(conversationId ?? null)?.agentId ?? null);
+  const [previewModelLabel, setPreviewModelLabel] = useState<string | null>(null);
   const [roleplayOpen, setRoleplayOpen] = useState(false);
   const [roleplaySession, setRoleplaySession] = useState<{ agent: AgentDto; state: ConversationRoleplayState } | null>(null);
   const scroller = useStickToBottom([messages], view === "chat", { paused: reading });
@@ -320,6 +322,7 @@ export function ChatView({
                 {!conversationId && !pendingSubmission ? (
                   <NewConversationWelcome
                     agentId={previewAgentId}
+                    modelLabel={previewModelLabel}
                     greetingIndex={newGreetingIndex}
                     onGreetingIndexChange={setNewGreetingIndex}
                   />
@@ -379,6 +382,7 @@ export function ChatView({
         greetingIndex={newGreetingIndex}
         onGreetingIndexChange={setNewGreetingIndex}
         onPreviewAgentChange={setPreviewAgentId}
+        onPreviewModelChange={setPreviewModelLabel}
         compacting={compacting}
         canCompact={
           userMessageCount >= 3 &&
@@ -450,10 +454,12 @@ export function ChatView({
 /** The pre-send state doubles as the Agent's own introduction. */
 function NewConversationWelcome({
   agentId,
+  modelLabel,
   greetingIndex,
   onGreetingIndexChange
 }: {
   agentId: string | null;
+  modelLabel?: string | null;
   greetingIndex: number;
   onGreetingIndexChange: (index: number) => void;
 }) {
@@ -461,18 +467,26 @@ function NewConversationWelcome({
   const settings = useStore(appStore, (state) => state.settings);
   const agents = useStore(appStore, (state) => state.agents);
   const models = useStore(appStore, (state) => state.models);
+  const acpProfiles = useStore(appStore, (state) => state.acpProfiles);
   const selected =
     agents.find((agent) => agent.id === agentId) ??
     agents.find((agent) => agent.id === settings?.lastAgentId) ??
     agents.find((agent) => agent.id === settings?.defaultAgentId) ??
     agents[0];
+  const isAcpSelected = agentRuntime(selected?.execution) === "acp";
+  const selectedAcpProfile = isAcpSelected
+    ? acpProfiles.find((profile) => profile.id === selected?.execution.acp?.profileId)
+    : undefined;
   const activeModel = models.find((item) => item.id === (selected?.execution.modelId ?? selected?.lastSelectedModelId) && item.enabled);
+  const resolvedPillLabel = modelLabel ?? (isAcpSelected
+    ? resolveAcpModelDisplay(selectedAcpProfile, selected?.execution.acp, null).label
+    : activeModel?.displayName ?? null);
   const starters = [
     { label: t("ChatView.starter_prompt_1_label"), text: t("ChatView.starter_prompt_1_text") },
     { label: t("ChatView.starter_prompt_2_label"), text: t("ChatView.starter_prompt_2_text") },
     { label: t("ChatView.starter_prompt_3_label"), text: t("ChatView.starter_prompt_3_text") }
   ];
-  const greetings = selected && agentRuntime(selected.execution) !== "acp" && settings ? greetingOptions(selected, settings) : [];
+  const greetings = selected && !isAcpSelected && settings ? greetingOptions(selected, settings) : [];
   const activeIndex = Math.max(0, greetings.findIndex((item) => item.sourceIndex === greetingIndex));
   const greeting = greetings[activeIndex];
   if (selected && greeting) {
@@ -507,7 +521,7 @@ function NewConversationWelcome({
       <AgentAvatar agent={selected} size="large" label={selected?.name ?? t("WorkspaceSidebar.new_conversation")} />
       <h1>{selected?.name ?? t("WorkspaceSidebar.new_conversation")}</h1>
       <p>{selected?.description || t("ChatView.choose_an_agent_and_model_then_start_a_conversation")}</p>
-      {activeModel ? <span className="welcome-model-pill" aria-hidden="true">{activeModel.displayName}</span> : null}
+      {resolvedPillLabel ? <span className="welcome-model-pill" aria-hidden="true">{resolvedPillLabel}</span> : null}
       <div className="welcome-starters" role="group" aria-label={t("ChatView.starter_prompts_label")}>
         {starters.map((starter) => (
           <button

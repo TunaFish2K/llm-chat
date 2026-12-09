@@ -77,7 +77,14 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
         {matches.map((agent) => <button {...navigation.optionProps(agent.id)} aria-selected={agent.id === value} type="button" className="model-option agent-option" key={agent.id}
           aria-label={agent.name} aria-pressed={agent.id === value} data-selected={agent.id === value || undefined}
           onClick={() => { setOpen(false); if (agent.id !== value) onChange(agent.id); }}>
-          <AgentAvatar agent={agent} /><span><strong>{agent.name}{agentRuntime(agent.execution) === "acp" ? <span className="tag" style={{ marginLeft: 6 }}>ACP</span> : null}</strong>{agent.description ? <small>{agent.description}</small> : null}</span>
+          <AgentAvatar agent={agent} />
+          <span>
+            <span className="agent-option-title">
+              <strong>{agent.name}</strong>
+              {agentRuntime(agent.execution) === "acp" ? <span className="meta">ACP</span> : null}
+            </span>
+            {agent.description ? <small>{agent.description}</small> : null}
+          </span>
           {agent.id === value ? <Check size={15} aria-hidden="true" /> : null}
         </button>)}
         {!matches.length ? <div className="picker-empty">{t("AgentPicker.no_matching_agents")}</div> : null}

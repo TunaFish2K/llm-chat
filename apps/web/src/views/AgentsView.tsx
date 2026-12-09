@@ -7,7 +7,7 @@ import { appStore, refreshAgents, toast, toastError } from "../lib/app-state";
 import { fileToBase64 } from "../lib/format";
 import { linkClick, navigate, routes } from "../lib/router";
 import { useStore } from "../lib/store";
-import { ConfirmModal, EmptyState, Modal } from "../lib/ui";
+import { ConfirmModal, EmptyState, Field, Modal } from "../lib/ui";
 import { IconButton } from "../components/ui";
 import { Search, Trash2 } from "lucide-react";
 import { assetUrl } from "../lib/server-channel";
@@ -211,7 +211,7 @@ export function AgentsView() {
                     <div className="list-row-title">
                       <strong className="agent-name-button">{agent.name}</strong>
                       {agent.protected ? <span className="meta">{t("SettingsView.built_in")}</span> : null}
-                      {agentRuntime(agent.execution) === "acp" ? <span className="tag accent">ACP</span> : null}
+                      {agentRuntime(agent.execution) === "acp" ? <span className="meta">ACP</span> : null}
                     </div>
                     <div className="sub">
                       {agent.description
@@ -274,8 +274,7 @@ export function AgentsView() {
             />
           </div>
           {creating === "acp" ? (
-            <div className="field">
-              <label htmlFor="new-agent-acp-profile">{t("acp.profile")}</label>
+            <Field label={t("acp.profile")} htmlFor="new-agent-acp-profile">
               {acpProfiles.length === 0 ? (
                 <p className="hint">
                   {t("acp.no_profiles_hint")}{" "}
@@ -300,7 +299,7 @@ export function AgentsView() {
                   ))}
                 </select>
               )}
-            </div>
+            </Field>
           ) : null}
         </Modal>
       ) : null}</Presence>

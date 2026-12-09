@@ -31,6 +31,7 @@ import { DEFAULT_MAX_IMAGE_UPLOAD_MIB, MAX_IMAGE_UPLOAD_MIB } from "@llm-chat/co
 import { ApiRequestError, endpoints } from "../lib/api";
 import { ChatTypographySettings } from "../components/ChatTypographySettings";
 import { AccentPicker } from "../components/AccentPicker";
+import { InfoHint } from "../components/InfoHint";
 import {
   appStore,
   acceptSettings,
@@ -1122,13 +1123,13 @@ function McpSection() {
                 <div className="list-row-title">
                   <strong>{server.name}</strong>
                   {server.enabled ? <span className="tag ok">{t("SettingsView.enabled")}</span> : <span className="tag">{t("SettingsView.disabled")}</span>}
-                  {server.detectedTransport === "http"
-                    ? <span className="tag">{t("acp.transport_http")}</span>
-                    : server.detectedTransport === "sse"
-                      ? <span className="tag">{t("acp.transport_sse")}</span>
-                      : <span className="tag">{t("acp.transport_unknown")}</span>}
+                  {server.detectedTransport ? (
+                    <span className="meta">
+                      {server.detectedTransport === "http" ? t("acp.transport_http") : t("acp.transport_sse")}
+                    </span>
+                  ) : null}
                   {server.acpPassthrough && server.detectedTransport !== "sse" ? (
-                    <span className="tag accent">{t("acp.mcp_passthrough")}</span>
+                    <span className="meta">{t("acp.mcp_passthrough")}</span>
                   ) : null}
                 </div>
                 <div className="sub mono">{server.url}</div>
@@ -1319,18 +1320,18 @@ function McpEditor({
       </div>
       <label className="checkbox-row">
         <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />{t("SettingsView.enable")}</label>
-      <Field label="ACP" hint={t("acp.mcp_passthrough_hint")}>
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={acpPassthrough}
-            disabled={server?.detectedTransport === "sse"}
-            onChange={(event) => setAcpPassthrough(event.target.checked)}
-          />
+      <label className="checkbox-row">
+        <input
+          type="checkbox"
+          checked={acpPassthrough}
+          disabled={server?.detectedTransport === "sse"}
+          onChange={(event) => setAcpPassthrough(event.target.checked)}
+        />
+        <InfoHint text={t("acp.mcp_passthrough_hint")}>
           {t("acp.mcp_passthrough")}
           {server?.detectedTransport === "sse" ? ` (${t("acp.transport_sse")})` : ""}
-        </label>
-      </Field>
+        </InfoHint>
+      </label>
       <Field
         label={t("SettingsView.headers_2")}
         inlineHint
