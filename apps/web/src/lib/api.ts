@@ -5,6 +5,12 @@ import { clearChannelToken, setChannelToken } from "./server-channel";
 import { conversationDeleted, DeletedConversationError, localDeletions, markConversationsDeleted, trackConversationRequest } from "./conversation-lifecycle";
 import { markOffline, offlineRequest, offlineStore } from "./offline-history";
 import type {
+  AcpDetectedCapabilities,
+  AcpProfileDto,
+  AcpProfileInput,
+  AcpProfilePatch,
+  AcpTerminalAuthSessionDto,
+  AgentRuntime,
   ContainerEngineDto,
   ConversationEnvironmentDto,
   AgentDto,
@@ -168,6 +174,7 @@ export interface BootstrapDto {
   settings: AppSettings;
   agents: AgentSummaryDto[];
   connections: ConnectionDto[];
+  acpProfiles?: AcpProfileDto[];
   models: ModelDto[];
   conversations: ConversationDto[];
   messages?: MessageDto[];
@@ -191,7 +198,15 @@ export interface TaskOutputDto {
 export interface McpTestResult {
   ok: boolean;
   tools?: number;
+  transport?: "http" | "sse";
   error?: string;
+}
+
+export interface AcpProbeResponseDto {
+  ok: boolean;
+  profile: AcpProfileDto;
+  capabilities: AcpDetectedCapabilities;
+  authRequiredError: string | null;
 }
 
 export const endpoints = {
@@ -261,9 +276,13 @@ export const endpoints = {
 
   toolSettings: () => api.get<ToolSettingsDto>("/api/tools/settings"),
   updateToolSettings: (patch: ToolSettingsInput) => api.patch<ToolSettingsDto>("/api/tools/settings", patch),
-  toolCatalog: (agentId?: string) => api.get<ToolCatalogItemDto[]>(
-    `/api/tools/catalog${agentId ? `?agentId=${encodeURIComponent(agentId)}` : ""}`
-  ),
+  toolCatalog: (agentId?: string, runtime?: AgentRuntime) => {
+    const params = new URLSearchParams();
+    if (agentId) params.set("agentId", agentId);
+    if (runtime) params.set("runtime", runtime);
+    const query = params.toString();
+    return api.get<ToolCatalogItemDto[]>(`/api/tools/catalog${query ? `?${query}` : ""}`);
+  },
 
   plugins: () => api.get<PluginDto[]>("/api/plugins"),
   installPlugin: (sourcePath: string) => api.post<PluginDto>("/api/plugins/install", { sourcePath }, { timeoutMs: 300_000, retries: 0 }),
@@ -289,6 +308,23 @@ export const endpoints = {
   updateMcpServer: (id: string, patch: McpServerPatch) => api.patch<McpServerDto>(`/api/mcp/servers/${id}`, patch),
   deleteMcpServer: (id: string) => api.delete<undefined>(`/api/mcp/servers/${id}`),
   testMcpServer: (id: string) => api.post<McpTestResult>(`/api/mcp/servers/${id}/test`, {}, { timeoutMs: 60_000, retries: 0 }),
+
+  acpProfiles: () => api.get<AcpProfileDto[]>("/api/acp/profiles"),
+  createAcpProfile: (input: AcpProfileInput) => api.post<AcpProfileDto>("/api/acp/profiles", input),
+  updateAcpProfile: (id: string, patch: AcpProfilePatch) => api.patch<AcpProfileDto>(`/api/acp/profiles/${id}`, patch),
+  deleteAcpProfile: (id: string) => api.delete<undefined>(`/api/acp/profiles/${id}`),
+  probeAcpProfile: (id: string, discoverConfigOptions = false) =>
+    api.post<AcpProbeResponseDto>(`/api/acp/profiles/${id}/probe`, { discoverConfigOptions }, { timeoutMs: 60_000, retries: 0 }),
+  startAcpTerminalAuth: (id: string, methodId?: string) =>
+    api.post<AcpTerminalAuthSessionDto>(`/api/acp/profiles/${id}/terminal-auth`, methodId ? { methodId } : {}, { retries: 0 }),
+  getAcpTerminalAuth: (sessionId: string) =>
+    api.get<AcpTerminalAuthSessionDto>(`/api/acp/terminal-auth/${sessionId}`),
+  sendAcpTerminalAuthInput: (sessionId: string, data: string) =>
+    api.post<AcpTerminalAuthSessionDto>(`/api/acp/terminal-auth/${sessionId}/input`, { data }),
+  cancelAcpTerminalAuth: (sessionId: string) =>
+    api.delete<AcpTerminalAuthSessionDto>(`/api/acp/terminal-auth/${sessionId}`),
+  resetConversationAcpSession: (id: string) =>
+    api.post<ConversationDto>(`/api/conversations/${id}/acp/reset`, {}, { conversationId: id }),
 
   connections: () => api.get<ConnectionDto[]>("/api/connections"),
   createConnection: (input: ConnectionInput) => api.post<ConnectionDto>("/api/connections", input),

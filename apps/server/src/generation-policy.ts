@@ -1,5 +1,5 @@
 import { withMessage } from "@llm-chat/i18n";
-import { resolveModelProtocol, resolveModelReasoningSelection, legacyReasoningSelection, type ReasoningSelection } from "@llm-chat/contracts";
+import { agentRuntime, resolveModelProtocol, resolveModelReasoningSelection, legacyReasoningSelection, type ReasoningSelection } from "@llm-chat/contracts";
 import type {
   AgentDto,
   AgentExecutionConfig,
@@ -15,7 +15,7 @@ import type {
   ReasoningEffort,
   RoleplayGenerationTrigger
 } from "@llm-chat/contracts";
-import type { AgentSnapshot, ConnectionRecord } from "./generation-types";
+import type { AcpProfileRecord, AgentSnapshot, ConnectionRecord } from "./generation-types";
 import { StoreError } from "./errors";
 import { selectedRoleplayPreset } from "./roleplay";
 
@@ -85,14 +85,104 @@ export interface GenerationPlanInput {
   agent: AgentDto | undefined;
   model: ModelDto | undefined;
   connection: ConnectionRecord | undefined;
+  acpProfile?: AcpProfileRecord | undefined;
   userProfile: AppSettings["userProfile"];
   roleplayState: ConversationRoleplayState;
   generationKind?: RoleplayGenerationTrigger;
 }
 
-export function resolveGenerationPlan({ conversation, agent, model, connection, userProfile, roleplayState, generationKind = "normal" }: GenerationPlanInput) {
+export interface ResolvedGenerationTarget {
+  protocol: "openai-responses" | "openai-chat" | "anthropic-messages" | "acp";
+  connectionId: string;
+  connectionName: string;
+  modelId: string;
+  modelKey: string;
+  modelDisplayName: string;
+}
+
+export function resolveGenerationPlan({ conversation, agent, model, connection, acpProfile, userProfile, roleplayState, generationKind = "normal" }: GenerationPlanInput) {
   if (!conversation.agentId) throw withMessage(new StoreError("conversation_agent_required", "请先为会话选择 Agent"), "error.select_an_agent_for_this_conversation_first");
   if (!agent) throw withMessage(new StoreError("conversation_agent_required", "会话当前 Agent 不可用，请重新选择"), "error.the_conversation_s_agent_is_unavailable_select_another_agent");
+
+  if (agentRuntime(agent.execution) === "acp") {
+    const acpConfig = agent.execution.acp;
+    if (!acpConfig || !acpProfile) {
+      throw withMessage(new StoreError("acp_profile_not_found", "ACP 后端连接不存在"), "error.acp_profile_not_found");
+    }
+    if (!acpProfile.enabled) {
+      throw withMessage(new StoreError("acp_profile_disabled", "ACP 后端连接已停用"), "error.acp_profile_disabled");
+    }
+    if (!conversation.workspacePath?.trim()) {
+      throw withMessage(new StoreError("acp_workspace_required", "ACP 会话开始前必须先选择工作目录"), "error.acp_workspace_required");
+    }
+    const modelValue = conversation.executionOverrides.acpModelValue ?? acpConfig.defaultModelValue ?? null;
+    const effortValue = conversation.executionOverrides.acpEffortValue ?? acpConfig.defaultEffortValue ?? null;
+    const modeValue = conversation.executionOverrides.acpModeValue ?? acpConfig.defaultModeValue ?? null;
+    const modelOption = acpProfile.detectedCapabilities?.configOptions?.find((opt) => opt.category === "model" || opt.id === "model");
+    const matchedChoice = modelValue ? modelOption?.options.find((choice) => choice.value === modelValue) : undefined;
+    const displayModelKey = modelValue ?? modelOption?.currentValue ?? acpProfile.preset;
+    const displayModelName = matchedChoice?.name ?? (modelValue ?? (acpProfile.detectedCapabilities?.agentName || acpProfile.name));
+    const settings: GenerationSettings = {
+      common: { maxOutputTokens: 16_384, stopSequences: [] },
+      protocol: {},
+      reasoningEffort: "none",
+      reasoningSelection: effortValue ? { mode: "effort", value: effortValue } : { mode: "default" }
+    };
+    const snapshot: AgentSnapshot = {
+      agentId: agent.id,
+      name: agent.name,
+      revision: agent.revision,
+      card: agent.card,
+      userProfile: { displayName: agent.userProfile.displayName ?? userProfile.displayName, description: agent.userProfile.description ?? userProfile.description },
+      baseSystemPrompt: "",
+      roleplay: { ...agent.roleplay, enabled: false },
+      roleplayState,
+      generationKind,
+      workspacePath: conversation.workspacePath,
+      extensionsPinned: false,
+      skillRevisions: {},
+      toolRevisions: {},
+      execution: {
+        runtime: "acp",
+        acp: { ...acpConfig },
+        acpOverrides: { modelValue, effortValue, modeValue },
+        environment: { type: "host" },
+        modelId: `acp:${acpProfile.id}`,
+        visionModelId: null,
+        search: agent.execution.search,
+        contextPolicy: "auto",
+        reasoningEffort: "none",
+        ...(settings.reasoningSelection ? { reasoningSelection: settings.reasoningSelection } : {}),
+        settings,
+        tools: {
+          defaultEnabled: agent.execution.tools.defaultEnabled,
+          overrides: { browser_fetch: false, ...agent.execution.tools.overrides, ...(conversation.executionOverrides.tools ?? {}) },
+          directOverrides: { ...agent.execution.tools.directOverrides },
+          approvalOverrides: { ...agent.execution.tools.approvalOverrides }
+        },
+        enabledSkillIds: [...agent.execution.enabledSkillIds],
+        maxToolRounds: null,
+        maxBackgroundTasks: null,
+        taskLogLimitBytes: null
+      }
+    };
+    const target: ResolvedGenerationTarget = {
+      protocol: "acp",
+      connectionId: acpProfile.id,
+      connectionName: acpProfile.name,
+      modelId: `acp:${acpProfile.id}`,
+      modelKey: displayModelKey,
+      modelDisplayName: displayModelName
+    };
+    return {
+      agent,
+      model: undefined as ModelDto | undefined,
+      connection: undefined as ConnectionRecord | undefined,
+      acpProfile,
+      target,
+      snapshot: structuredClone(snapshot)
+    };
+  }
   const modelId = effectiveModelId(agent.execution, conversation.executionOverrides);
   if (!modelId) throw withMessage(new StoreError("conversation_model_required", "请先为 Agent 或会话选择模型"), "error.select_a_model_for_the_agent_or_conversation_first");
   if (!model?.enabled || !connection) throw withMessage(new StoreError("conversation_model_required", "会话当前模型不可用，请重新选择"), "error.the_conversation_s_model_is_unavailable_select_another_model");
@@ -142,5 +232,13 @@ export function resolveGenerationPlan({ conversation, agent, model, connection, 
       taskLogLimitBytes: agent.execution.taskLogLimitBytes
     }
   };
-  return { agent, model, connection, snapshot: structuredClone(snapshot) };
+  const target: ResolvedGenerationTarget = {
+    protocol: connection.protocol,
+    connectionId: connection.id,
+    connectionName: connection.name,
+    modelId: model.id,
+    modelKey: model.modelKey,
+    modelDisplayName: model.displayName
+  };
+  return { agent, model, connection, acpProfile: undefined as AcpProfileRecord | undefined, target, snapshot: structuredClone(snapshot) };
 }

@@ -1,5 +1,8 @@
 import type { ProviderMessage } from "@llm-chat/providers";
 import type {
+  AcpAgentConfig,
+  AcpProfileDto,
+  AgentRuntime,
   ExecutionEnvironment,
   AgentSearchConfig,
   AgentRoleplayConfig,
@@ -9,6 +12,7 @@ import type {
   ConversationRoleplayState,
   FileAssetDto,
   GenerationDto,
+  GenerationProtocol,
   GenerationSettings,
   ImageAssetDto,
   ProviderProtocol,
@@ -23,6 +27,22 @@ export interface ConnectionRecord extends ConnectionDto {
   protocol: ProviderProtocol;
   apiKey: string;
   secretHeaders: Record<string, string>;
+}
+
+export interface AcpProfileRecord extends AcpProfileDto {
+  env: Record<string, string>;
+}
+
+export interface ConversationAcpSessionRecord {
+  conversationId: string;
+  acpProfileId: string;
+  cwd: string;
+  acpSessionId: string;
+  configFingerprint: string;
+  promptHash: string;
+  skillRootPath: string | null;
+  lastUsedAt: number;
+  createdAt: number;
 }
 
 export interface ContextGenerationStep extends ProviderMessage {
@@ -67,7 +87,7 @@ export interface GenerationRecord {
   connectionId: string;
   modelId: string;
   modelKey: string;
-  protocol: ProviderProtocol;
+  protocol: GenerationProtocol;
   settings: GenerationSettings;
   generationKind: RoleplayGenerationTrigger;
   agentSnapshot: AgentSnapshot;
@@ -89,6 +109,13 @@ export interface AgentSnapshot {
   skillRevisions: Record<string, string>;
   toolRevisions: Record<string, string>;
   execution: {
+    runtime?: AgentRuntime;
+    acp?: AcpAgentConfig;
+    acpOverrides?: {
+      modelValue?: string | null;
+      effortValue?: string | null;
+      modeValue?: string | null;
+    };
     environment?: ExecutionEnvironment;
     modelId: string;
     visionModelId: string | null;

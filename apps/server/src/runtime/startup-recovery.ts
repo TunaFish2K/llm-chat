@@ -6,7 +6,7 @@ import { repairTerminalToolCalls } from "../database-repair";
 export function recoverInterruptedWork(sqlite: DatabaseSync): void {
   const interruptedAt = Date.now();
   sqlite
-    .prepare("UPDATE generations SET status = 'interrupted', completed_at = ? WHERE status IN ('queued', 'running')")
+    .prepare("UPDATE generations SET status = 'interrupted', completed_at = ? WHERE status IN ('queued', 'running') OR (status = 'waiting-approval' AND protocol = 'acp')")
     .run(interruptedAt);
   repairTerminalToolCalls(sqlite, interruptedAt, "Generation interrupted before tool execution completed");
   for (const task of sqlite.prepare("SELECT pid, process_group_id, process_start_identity FROM background_tasks WHERE status IN ('starting','running')").all()) {

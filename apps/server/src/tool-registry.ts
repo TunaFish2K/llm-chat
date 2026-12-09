@@ -1,5 +1,6 @@
 import { builtinToolFormatters } from "./tool-presentation";
-import type { ToolCatalogItemDto } from "@llm-chat/contracts";
+import { agentRuntime, type AgentRuntime, type ToolCatalogItemDto } from "@llm-chat/contracts";
+import { isAcpOverlappingTool } from "./acp-boundary";
 import type { ContainerEnvironments } from "./container-environments";
 import type { Store } from "./database";
 import type { GenerationRecord } from "./generation-types";
@@ -174,8 +175,11 @@ export class ToolRegistry {
       && (!policy || (policy.overrides[tool.definition.name] ?? (tool.definition.name === "browser_fetch" ? false : policy.defaultEnabled))));
   }
 
-  async catalog(agentId?: string): Promise<ToolCatalogItemDto[]> {
-    const entries = await this.tools(undefined, true);
+  async catalog(agentId?: string, runtime?: AgentRuntime): Promise<ToolCatalogItemDto[]> {
+    const resolvedRuntime: AgentRuntime = runtime
+      ?? (agentId ? agentRuntime(this.store.getAgent(agentId)?.execution) : "llm");
+    const entries = (await this.tools(undefined, true))
+      .filter((entry) => resolvedRuntime !== "acp" || !isAcpOverlappingTool(entry.definition.name));
     return Promise.all(entries.map(async (entry): Promise<ToolCatalogItemDto> => ({
       name: entry.definition.name, label: entry.label, description: entry.definition.description,
       category: entry.category, requiresApproval: await entry.requiresApproval({}), available: entry.available,

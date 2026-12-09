@@ -1,5 +1,7 @@
 import { withMessage } from "@llm-chat/i18n";
 import type { ForkConversationInput } from "@llm-chat/contracts";
+import type { AcpClientManager } from "./acp-client-manager";
+import { cleanupAcpSkillRoot } from "./acp-skill-staging";
 import type { ContainerEnvironments } from "./container-environments";
 import type { Store } from "./database";
 import type { TaskManager } from "./background-tasks";
@@ -12,6 +14,7 @@ import { assertImageConfiguration } from "./image-configuration";
 interface ConversationDependencies {
   store: Store;
   environments?: Pick<ContainerEnvironments, "cleanupDeleted">;
+  acpClients?: Pick<AcpClientManager, "closeConversation">;
   tasks: Pick<TaskManager, "hasNonterminalForConversation">;
   imageJobs: Pick<ImageGenerationManager, "hasActiveForConversation">;
   files: Pick<ImageService, "cloneAttachmentWorkspace" | "materializeMessageAttachments" | "scheduleAttachmentWorkspaceCleanup">;
@@ -32,8 +35,16 @@ export class ConversationService {
       if (tasks.hasNonterminalForConversation(target)) throw withMessage(new StoreError("conversation_tasks_active", "请先停止该会话的后台任务，再删除会话"), "error.stop_this_conversation_s_background_tasks_before_deleting_it");
       if (imageJobs.hasActiveForConversation(target)) throw withMessage(new StoreError("conversation_image_tasks_active", "请先停止该会话的图片任务，再删除会话"), "error.stop_this_conversation_s_image_tasks_before_deleting_it");
     }
+    const acpSessions = ids.map((target) => ({
+      target,
+      session: store.getConversationAcpSession(target)
+    }));
     if (!store.deleteConversation(id)) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
     for (const target of ids) events.emit({ type: "resource-changed", resource: "conversations", resourceId: target });
+    await Promise.allSettled(acpSessions.map(async ({ target, session }) => {
+      await this.deps.acpClients?.closeConversation(target, session?.acpSessionId ?? null);
+      await cleanupAcpSkillRoot(session?.skillRootPath);
+    }));
     await this.deps.environments?.cleanupDeleted();
     const cleanups = await Promise.allSettled(ids.map((target) => files.scheduleAttachmentWorkspaceCleanup(target)));
     for (const result of cleanups) if (result.status === "rejected") throw result.reason;
@@ -49,7 +60,7 @@ export class ConversationService {
       const source = store.getConversation(id);
       if (!source) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
       const resolved = store.resolveGeneration(source);
-      assertImageConfiguration(store, resolved.agent.id, resolved.model.id, imageAssetIds);
+      assertImageConfiguration(store, resolved.agent.id, resolved.model?.id ?? null, imageAssetIds);
     }
     const result = store.forkConversation(id, input);
     await files.cloneAttachmentWorkspace(id, result.conversation.id);

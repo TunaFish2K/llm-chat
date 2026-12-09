@@ -2,7 +2,7 @@ import { useResource } from "../lib/resource";
 import { t, useLocale } from "../lib/i18n";
 import { ToolCallContent } from "../components/chat/ToolPresentation";
 import { useEffect, type ReactNode } from "react";
-import type { BackgroundTaskEventDto, ContextSummaryDto, ConversationDto, MessageDto } from "@llm-chat/contracts";
+import { agentRuntime, type BackgroundTaskEventDto, type ContextSummaryDto, type ConversationDto, type MessageDto } from "@llm-chat/contracts";
 import { Bot, ExternalLink, Gauge, GitFork, Minimize2, Settings2, TerminalSquare, Wrench, X } from "lucide-react";
 import { endpoints, type TaskDetailDto } from "../lib/api";
 import { appStore, toastError } from "../lib/app-state";
@@ -28,6 +28,7 @@ export function InspectorPanel({
   useLocale();
   const agents = useStore(appStore, (state) => state.agents);
   const models = useStore(appStore, (state) => state.models);
+  const acpProfiles = useStore(appStore, (state) => state.acpProfiles);
   const messages = useStore(appStore, (state) => conversation ? state.messages[conversation.id] ?? EMPTY_MESSAGES : EMPTY_MESSAGES);
   const taskId = target?.kind === "task" ? target.taskId : null;
   const { data: task, error: taskError, reload: reloadTask } = useResource(taskId ? `task:${taskId}` : null, () => endpoints.backgroundTask(taskId!));
@@ -43,6 +44,8 @@ export function InspectorPanel({
     : undefined;
   const tool = target?.kind === "tool" ? generation?.toolCalls.find((item) => item.id === target.toolCallId) : undefined;
   const agent = conversation ? agents.find((item) => item.id === conversation.agentId) : undefined;
+  const isAcpAgent = agentRuntime(agent?.execution) === "acp";
+  const acpProfile = isAcpAgent ? acpProfiles.find((item) => item.id === agent?.execution.acp?.profileId) : undefined;
   const model = conversation ? models.find((item) => item.id === conversation.modelId) : undefined;
 
   return (
@@ -65,8 +68,17 @@ export function InspectorPanel({
               <Definition label={t("SettingsView.revision")} value={agent ? `v${agent.revision}` : "—"} />
             </InspectorSection>
             <InspectorSection title={t("InspectorPanel.current_execution")} icon={<Settings2 size={15} />}>
-              <Definition label={t("InspectorPanel.model")} value={model?.displayName ?? t("InspectorPanel.no_model_selected")} />
-              <Definition label={t("InspectorPanel.context")} value={conversation.contextPolicy} />
+              {isAcpAgent ? (
+                <>
+                  <Definition label={t("acp.profile")} value={acpProfile?.name ?? t("acp.select_profile")} />
+                  <Definition label={t("InspectorPanel.context")} value={t("acp.context_managed")} />
+                </>
+              ) : (
+                <>
+                  <Definition label={t("InspectorPanel.model")} value={model?.displayName ?? t("InspectorPanel.no_model_selected")} />
+                  <Definition label={t("InspectorPanel.context")} value={conversation.contextPolicy} />
+                </>
+              )}
               <Definition label={t("SettingsView.working_directory")} value={conversation.workspacePath ?? t("InspectorPanel.not_assigned")} mono />
               <Definition label={t("InspectorPanel.overrides")} value={Object.keys(conversation.executionOverrides).length.toString()} />
             </InspectorSection>
@@ -107,6 +119,14 @@ export function InspectorPanel({
               <Definition label={t("InspectorPanel.output")} value={`${formatTokens(generation.usage.outputTokens)} tokens`} />
               <Definition label={t("TrajectoryView.reasoning")} value={`${formatTokens(generation.usage.reasoningTokens)} tokens`} />
               <Definition label={t("InspectorPanel.cache")} value={formatCachedTokens(generation.usage.cachedInputTokens, generation.usage.inputTokens)} />
+              {generation.context?.strategy === "acp-managed" ? (
+                <>
+                  <Definition label={t("acp.inspector_session")} value={generation.context.acpSessionId ?? "—"} mono />
+                  <Definition label={t("acp.inspector_prompt_delivery")} value={generation.context.acpPromptDelivery ?? t("acp.prompt_none")} />
+                  <Definition label={t("acp.inspector_bridged_tools")} value={String(generation.context.acpBridgedTools ?? 0)} />
+                  <Definition label={t("acp.inspector_passthrough_mcp")} value={(generation.context.acpPassthroughMcpServers ?? []).join(", ") || "—"} />
+                </>
+              ) : null}
             </InspectorSection>
             {generation.context ? <JsonSection title={t("InspectorPanel.context_decision")} value={generation.context} /> : null}
             {generation.visionAnalyses.length ? <JsonSection title={t("InspectorPanel.image_preprocessing")} value={generation.visionAnalyses} /> : null}
@@ -118,6 +138,12 @@ export function InspectorPanel({
           <>
             <InspectorSection title={t("InspectorPanel.tool_call")} icon={<Wrench size={15} />}>
               <Definition label={t("SettingsView.name")} value={tool.name} mono />
+              {tool.origin ? (
+                <Definition
+                  label={t("SettingsView.source")}
+                  value={tool.origin === "platform" ? t("acp.tool_origin_platform") : t("acp.tool_origin_native")}
+                />
+              ) : null}
               <Definition label={t("TasksView.status")} value={<StatusTag status={tool.approvalState} />} />
               <Definition label={t("InspectorPanel.approval_required")} value={tool.requiresApproval ? t("InspectorPanel.yes") : t("InspectorPanel.no")} />
               <Definition label={t("TasksView.start")} value={tool.startedAt ? formatTime(tool.startedAt) : "—"} />

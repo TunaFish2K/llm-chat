@@ -9,6 +9,173 @@ export const protocolSchema = z.enum([
 ]);
 export type ProviderProtocol = z.infer<typeof protocolSchema>;
 
+export const generationProtocolSchema = z.enum([
+  "openai-responses",
+  "openai-chat",
+  "anthropic-messages",
+  "acp"
+]);
+export type GenerationProtocol = z.infer<typeof generationProtocolSchema>;
+
+export const acpPresetIdSchema = z.enum([
+  "antigravity",
+  "claude-agent",
+  "codex",
+  "copilot",
+  "gemini-cli",
+  "opencode",
+  "custom"
+]);
+export type AcpPresetId = z.infer<typeof acpPresetIdSchema>;
+
+export interface AcpPresetDefinition {
+  id: AcpPresetId;
+  label: string;
+  description: string;
+  command: string;
+  args: readonly string[];
+}
+
+export const acpPresetDefinitions: readonly AcpPresetDefinition[] = [
+  {
+    id: "antigravity",
+    label: "Antigravity CLI (agy)",
+    description: "Google Antigravity CLI over official ACP (--process-per-session enables HTTP MCP).",
+    command: "agy",
+    args: ["acp", "--process-per-session"]
+  },
+  {
+    id: "codex",
+    label: "Codex (codex-acp)",
+    description: "OpenAI Codex via @agentclientprotocol/codex-acp.",
+    command: "npx",
+    args: ["-y", "@agentclientprotocol/codex-acp"]
+  },
+  {
+    id: "claude-agent",
+    label: "Claude Agent (claude-agent-acp)",
+    description: "Claude Agent SDK via @agentclientprotocol/claude-agent-acp (API key recommended).",
+    command: "npx",
+    args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+  },
+  {
+    id: "copilot",
+    label: "GitHub Copilot CLI",
+    description: "GitHub Copilot CLI ACP server.",
+    command: "copilot",
+    args: ["--acp", "--stdio"]
+  },
+  {
+    id: "gemini-cli",
+    label: "Gemini CLI",
+    description: "Google Gemini CLI ACP mode.",
+    command: "gemini",
+    args: ["--acp"]
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    description: "Open-source OpenCode ACP agent.",
+    command: "opencode",
+    args: ["acp"]
+  },
+  {
+    id: "custom",
+    label: "自定义 ACP",
+    description: "手动配置本机 ACP 可执行命令与参数。",
+    command: "",
+    args: []
+  }
+] as const;
+
+export function acpPreset(id: AcpPresetId): AcpPresetDefinition {
+  return acpPresetDefinitions.find((item) => item.id === id) ?? acpPresetDefinitions[acpPresetDefinitions.length - 1]!;
+}
+
+export const acpEnvKeySchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Invalid environment variable name");
+
+export const acpProfileInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  preset: acpPresetIdSchema.default("custom"),
+  command: z.string().trim().min(1).max(1024),
+  args: z.array(z.string().max(1024)).max(64).default([]),
+  env: z.record(acpEnvKeySchema, z.string().max(4096)).default({}),
+  enabled: z.boolean().default(true)
+});
+export const acpProfilePatchSchema = acpProfileInputSchema.partial();
+export type AcpProfileInput = z.input<typeof acpProfileInputSchema>;
+export type AcpProfilePatch = z.input<typeof acpProfilePatchSchema>;
+
+export interface AcpAuthMethodDto {
+  id: string;
+  name: string;
+  description?: string;
+  type?: "agent" | "terminal";
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+export interface AcpConfigOptionChoiceDto {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export interface AcpConfigOptionDto {
+  id: string;
+  category?: string;
+  name: string;
+  currentValue?: string;
+  options: AcpConfigOptionChoiceDto[];
+}
+
+export type AcpSystemPromptDeliveryMode = "standard-append" | "antigravity-meta-append" | "first-turn-fallback";
+
+export interface AcpDetectedCapabilities {
+  protocolVersion: number;
+  agentName: string | null;
+  agentVersion: string | null;
+  sshSession: boolean;
+  mcpHttp: boolean;
+  mcpSse: boolean;
+  systemPromptMode: AcpSystemPromptDeliveryMode;
+  additionalDirectories: boolean;
+  loadSession: boolean;
+  resumeSession: boolean;
+  forkSession: boolean;
+  imageInput: boolean;
+  authMethods: AcpAuthMethodDto[];
+  configOptions?: AcpConfigOptionDto[];
+  probedAt: number;
+}
+
+export interface AcpProfileDto {
+  id: string;
+  name: string;
+  preset: AcpPresetId;
+  command: string;
+  args: string[];
+  envNames: string[];
+  enabled: boolean;
+  detectedCapabilities: AcpDetectedCapabilities | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AcpTerminalAuthSessionDto {
+  id: string;
+  profileId: string;
+  methodId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  output: string;
+  urls: string[];
+  exitCode: number | null;
+  error: string | null;
+  startedAt: number;
+  completedAt: number | null;
+}
+
 export const providerPresetIdSchema = z.enum([
   "custom",
   "openai",
@@ -727,7 +894,27 @@ export interface ConversationEnvironmentDto {
   error: string | null; lastUsedAt: number; idleTimeoutMinutes: number;
 }
 
+export const agentRuntimeSchema = z.enum(["llm", "acp"]);
+export type AgentRuntime = z.infer<typeof agentRuntimeSchema>;
+
+export const acpAgentConfigSchema = z.object({
+  profileId: z.string().uuid(),
+  defaultModelValue: z.string().trim().min(1).max(200).nullable().default(null),
+  defaultEffortValue: z.string().trim().min(1).max(64).nullable().default(null),
+  defaultModeValue: z.string().trim().min(1).max(64).nullable().default(null),
+  appendInstructions: z.string().max(100_000).default(""),
+  includeMemories: z.boolean().default(true),
+  exposeSkillDirectory: z.boolean().default(true)
+});
+export type AcpAgentConfig = z.infer<typeof acpAgentConfigSchema>;
+
+export function agentRuntime(execution?: Pick<AgentExecutionConfig, "runtime"> | null): AgentRuntime {
+  return execution?.runtime === "acp" ? "acp" : "llm";
+}
+
 export const agentExecutionConfigSchema = z.object({
+  runtime: agentRuntimeSchema.optional(),
+  acp: acpAgentConfigSchema.optional(),
   environment: executionEnvironmentSchema.optional(),
   baseSystemPrompt: z.string().max(100_000).optional(),
   modelId: z.string().min(1).max(200).nullable(),
@@ -751,12 +938,31 @@ export const agentUserProfileOverrideSchema = z.object({
 });
 export type AgentUserProfileOverride = z.infer<typeof agentUserProfileOverrideSchema>;
 
-export const agentInputSchema = z.object({
+const agentInputObjectSchema = z.object({
   card: characterCardV2Schema,
   execution: agentExecutionConfigSchema,
   userProfile: agentUserProfileOverrideSchema.default({}),
   roleplay: agentRoleplayConfigSchema.optional()
 });
+
+function validateAgentRuntimeBoundary(
+  value: { execution?: Partial<AgentExecutionConfig> | undefined; roleplay?: Partial<AgentRoleplayConfig> | undefined },
+  context: z.RefinementCtx
+): void {
+  if (value.execution?.runtime !== "acp") return;
+  if (!value.execution.acp) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["execution", "acp"], message: "ACP Agent 必须绑定 ACP 后端配置" });
+  }
+  if (value.roleplay?.enabled) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["roleplay", "enabled"], message: "ACP Agent 不支持角色扮演模式" });
+  }
+  if (value.execution.environment?.type === "container") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["execution", "environment"], message: "ACP Agent 不支持会话容器模式" });
+  }
+}
+
+export const agentInputSchema = agentInputObjectSchema.superRefine(validateAgentRuntimeBoundary);
+export const agentInputPatchSchema = agentInputObjectSchema.partial().superRefine(validateAgentRuntimeBoundary);
 export type AgentInput = z.infer<typeof agentInputSchema>;
 
 export const agentModelSelectionSchema = z.object({ modelId: z.string().uuid() });
@@ -793,6 +999,9 @@ export type EncodedFileInput = z.infer<typeof encodedFileSchema>;
 
 export const conversationExecutionOverridesSchema = z.object({
   modelId: z.string().min(1).max(200).nullable().optional(),
+  acpModelValue: z.string().trim().min(1).max(200).nullable().optional(),
+  acpEffortValue: z.string().trim().min(1).max(64).nullable().optional(),
+  acpModeValue: z.string().trim().min(1).max(64).nullable().optional(),
   contextPolicy: contextPolicySchema.optional(),
   reasoningEffort: reasoningEffortSchema.optional(),
   reasoningSelection: reasoningSelectionSchema.optional(),
@@ -866,6 +1075,7 @@ export interface ConversationDto {
   agentId: string | null;
   executionOverrides: ConversationExecutionOverrides;
   workspacePath: string | null;
+  acpSessionBound?: boolean;
   forkedFrom?: {
     conversationId: string;
     messageId: string | null;
@@ -884,7 +1094,7 @@ export interface GeneratedModelDto {
   displayName: string;
   modelKey: string;
   connectionName: string;
-  protocol: ProviderProtocol;
+  protocol: GenerationProtocol;
 }
 
 export interface GeneratedAgentDto {
@@ -941,6 +1151,7 @@ export interface ToolResultFormatInput { input: Record<string, unknown>; output:
 export interface ToolCallDto {
   errorI18n?: LocalizedMessage;
   presentation?: ToolPresentation;
+  origin?: "platform" | "acp-native";
   id: string;
   /** Provider-visible call ID; differs from id for cloned branch history. */
   providerId?: string;
@@ -1118,7 +1329,7 @@ export interface GenerationDto {
   generationKind: RoleplayGenerationTrigger;
   status: GenerationStatus;
   connectionName: string;
-  protocol: ProviderProtocol;
+  protocol: GenerationProtocol;
   modelKey: string;
   /** Effective settings actually used for this generation. */
   settings: GenerationSettings;
@@ -1131,7 +1342,7 @@ export interface GenerationDto {
   error: { code: string; message: string; i18n?: LocalizedMessage } | null;
   context: {
     policy: ContextPolicy;
-    strategy?: "raw" | "full" | "trim" | "summary" | "summary-trim";
+    strategy?: "raw" | "full" | "trim" | "summary" | "summary-trim" | "acp-managed";
     omittedMessages: number;
     estimatedInputTokens: number;
     summaryUsed: boolean;
@@ -1141,6 +1352,10 @@ export interface GenerationDto {
     compactedThroughStep?: number | null;
     compactionCount?: number;
     prunedSteps?: number;
+    acpSessionId?: string | null;
+    acpPromptDelivery?: AcpSystemPromptDeliveryMode | "none" | null;
+    acpBridgedTools?: number;
+    acpPassthroughMcpServers?: string[];
   } | null;
   createdAt: number;
   completedAt: number | null;
@@ -1535,7 +1750,7 @@ export type AppEvent =
   | { id: number; type: "skill"; skillId: string; state: SkillDto["state"]; message?: string }
   | { id: number; type: "image-generation"; jobId: string; conversationId: string; job: ImageGenerationJobDto }
   | { id: number; type: "image-session-generation"; jobId: string; imageSessionId: string; imageNodeId: string; job: ImageGenerationJobDto }
-  | { id: number; type: "resource-changed"; resource: "container-resources" | "agents" | "conversations" | "settings" | "connections" | "models" | "mcp" | "skills" | "plugins" | "tools" | "memories"; resourceId?: string };
+  | { id: number; type: "resource-changed"; resource: "container-resources" | "agents" | "conversations" | "settings" | "connections" | "models" | "mcp" | "skills" | "plugins" | "tools" | "memories" | "acp"; resourceId?: string };
 
 const mcpServerFields = {
   name: z
@@ -1550,15 +1765,17 @@ const mcpServerFields = {
     .url("请输入有效的 HTTP/HTTPS 地址")
     .refine((value) => /^https?:\/\//i.test(value), "URL 必须以 http:// 或 https:// 开头"),
   headers: z.record(z.string(), z.string().max(4096)),
-  enabled: z.boolean()
+  enabled: z.boolean(),
+  acpPassthrough: z.boolean()
 };
 
 export const mcpServerInputSchema = z.object({
   ...mcpServerFields,
   headers: mcpServerFields.headers.default({}),
-  enabled: mcpServerFields.enabled.default(true)
+  enabled: mcpServerFields.enabled.default(true),
+  acpPassthrough: mcpServerFields.acpPassthrough.default(false)
 });
-export type McpServerInput = z.infer<typeof mcpServerInputSchema>;
+export type McpServerInput = z.input<typeof mcpServerInputSchema>;
 
 export const mcpServerPatchSchema = z.object(mcpServerFields).partial();
 export type McpServerPatch = z.infer<typeof mcpServerPatchSchema>;
@@ -1569,6 +1786,8 @@ export interface McpServerDto {
   url: string;
   headerNames: string[];
   enabled: boolean;
+  acpPassthrough?: boolean;
+  detectedTransport?: "http" | "sse" | null;
   lastError: string | null;
   createdAt: number;
   updatedAt: number;
@@ -1592,6 +1811,7 @@ export interface OfflineManifestDto {
   agents: AgentSummaryDto[];
   connections: ConnectionDto[];
   models: ModelDto[];
+  acpProfiles?: AcpProfileDto[];
   conversations: Array<ConversationDto & { cacheRevision: number }>;
 }
 export interface OfflineConversationDto {

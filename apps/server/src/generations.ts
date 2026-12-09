@@ -42,6 +42,8 @@ const MAX_CONSECUTIVE_FAILED_STEPS = 6;
 import type { PreparedImage, PreparedImages } from "./vision";
 import { providerRequestContext } from "./provider-context";
 import type { ImageService } from "./images";
+import { AcpClientError } from "./acp-client-manager";
+import type { AcpRunCallbacks } from "./acp-generation-executor";
 import { ShellError } from "./shell";
 
 type Subscriber = (event: GenerationEvent) => void;
@@ -53,6 +55,7 @@ interface LiveJob {
   subscribers: Set<Subscriber>;
   conversationId: string;
   latestBlocks: Map<number, Extract<GenerationEvent, { type: "block-delta" }>>;
+  pendingApprovals: Map<string, (decision: { approved: boolean; reason?: string }) => void>;
 }
 
 export interface GenerationRunnerDependencies {
@@ -80,6 +83,7 @@ export interface GenerationRunnerDependencies {
   runtimePrompt: (store: Store, record: GenerationRecord) => string;
   stream: (protocol: ProviderProtocol, request: GenerateRequest) => AsyncIterable<ProviderEvent>;
   persistToolOutput: (store: Store, callId: string, output: string, conversationId?: string) => Promise<string>;
+  runAcpGeneration?: (record: GenerationRecord, callbacks: AcpRunCallbacks) => Promise<void>;
   imageService?: ImageService;
 }
 
@@ -123,7 +127,8 @@ export class GenerationRunner {
       controller: new AbortController(),
       subscribers: new Set(),
       conversationId: record.conversationId,
-      latestBlocks: new Map()
+      latestBlocks: new Map(),
+      pendingApprovals: new Map()
     };
     this.jobs.set(generationId, job);
     let jobPromise: Promise<void>;
@@ -151,11 +156,25 @@ export class GenerationRunner {
     return () => job.subscribers.delete(subscriber);
   }
 
+  resolvePendingApproval(generationId: string, toolCallId: string, approved: boolean, reason?: string): boolean {
+    const job = this.jobs.get(generationId);
+    if (!job) return false;
+    const resolver = job.pendingApprovals.get(toolCallId);
+    if (!resolver) return false;
+    job.pendingApprovals.delete(toolCallId);
+    resolver({ approved, ...(reason !== undefined ? { reason } : {}) });
+    return true;
+  }
+
   cancel(generationId: string): boolean {
     const job = this.jobs.get(generationId);
     if (job) {
       if (job.controller.signal.aborted) return true;
       job.controller.abort();
+      for (const resolver of job.pendingApprovals.values()) {
+        resolver({ approved: false, reason: "Generation cancelled" });
+      }
+      job.pendingApprovals.clear();
       job.cancelTimer = setTimeout(() => {
         job.detached = true;
         this.store.finishGeneration(generationId, "stopped", { stopReason: "cancelled" });
@@ -213,6 +232,47 @@ export class GenerationRunner {
   private async run(generationId: string, job: LiveJob): Promise<void> {
     const record = this.store.getGenerationRecord(generationId);
     if (!record) return;
+    if (record.protocol === "acp") {
+      if (!this.dependencies.runAcpGeneration) {
+        this.fail(generationId, "acp_unavailable", "ACP 执行器未配置");
+        return;
+      }
+      try {
+        await this.dependencies.runAcpGeneration(record, {
+          signal: job.controller.signal,
+          isDetached: () => Boolean(job.detached),
+          emit: (event) => this.emit(generationId, event),
+          setLatestBlock: (index, event) => { job.latestBlocks.set(index, event); },
+          emitStatus: (status, stopReason) => this.emitStatus(generationId, status, stopReason),
+          waitForApprovalDecision: (toolCallId, signal) => new Promise((resolveDecision) => {
+            if (signal.aborted) {
+              resolveDecision({ approved: false, reason: "Generation cancelled" });
+              return;
+            }
+            const onAbort = () => {
+              job.pendingApprovals.delete(toolCallId);
+              resolveDecision({ approved: false, reason: "Generation cancelled" });
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            job.pendingApprovals.set(toolCallId, (decision) => {
+              signal.removeEventListener("abort", onAbort);
+              resolveDecision(decision);
+            });
+          })
+        });
+      } catch (error) {
+        if (job.detached) return;
+        if (job.controller.signal.aborted) {
+          this.store.finishGeneration(generationId, "stopped", { stopReason: "cancelled" });
+          this.emitStatus(generationId, "stopped", "cancelled");
+          return;
+        }
+        const normalized = normalizeError(error);
+        this.fail(generationId, normalized.code, normalized.message, normalized.i18n);
+      }
+      return;
+    }
+    const protocol: ProviderProtocol = record.protocol;
     const model = this.store.getModel(record.modelId);
     const secretConnection = this.store.getConnection(record.connectionId);
     if (!model || !secretConnection) {
@@ -222,7 +282,7 @@ export class GenerationRunner {
     const connection: ProviderConnection = {
       id: secretConnection.id,
       providerId: secretConnection.providerId,
-      protocol: record.protocol,
+      protocol,
       baseUrl: secretConnection.baseUrl,
       apiKey: secretConnection.apiKey,
       secretHeaders: secretConnection.secretHeaders
@@ -354,7 +414,7 @@ export class GenerationRunner {
           };
           request.messages = prepareMessages(request);
           try {
-            for await (const event of this.dependencies.stream(record.protocol, request)) {
+            for await (const event of this.dependencies.stream(protocol, request)) {
               job.controller.signal.throwIfAborted();
               if (event.type === "block") {
                 emittedAny = true;
@@ -712,7 +772,7 @@ export class GenerationRunner {
 
 function normalizeError(error: unknown): { code: string; message: string; i18n?: LocalizedMessage } {
   error = describeNetworkError(error) ?? error;
-  if (error instanceof ProviderError || error instanceof ContextError || error instanceof StoreError) {
+  if (error instanceof ProviderError || error instanceof ContextError || error instanceof StoreError || error instanceof AcpClientError) {
     return { code: error.code, message: error.message, ...(errorI18n(error) ? { i18n: errorI18n(error)! } : {}) };
   }
   if (error instanceof Error) return { code: "generation_failed", message: error.message, ...(errorI18n(error) ? { i18n: errorI18n(error)! } : {}) };

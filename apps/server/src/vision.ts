@@ -46,6 +46,7 @@ export class VisionService {
     onAnalysis: (analysis: VisionAnalysisDto) => void,
     reuse?: Map<string, PreparedImage>
   ): Promise<PreparedImages> {
+    if (record.protocol === "acp") return new Map();
     const messages = this.store.contextMessages(record.conversationId, record.assistantMessageId);
     const current = this.store.currentGenerationContext(record.id);
     if (current) messages.push(current);

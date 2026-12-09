@@ -13,6 +13,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     "plugin-host": "src/plugin-host.ts",
+    "acp-mcp-stdio-shim": "src/acp-mcp-stdio-shim.ts",
     "auth-reset": "src/runtime/auth-reset.ts"
   },
   format: ["esm"],

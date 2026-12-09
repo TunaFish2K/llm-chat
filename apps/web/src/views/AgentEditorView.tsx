@@ -1,7 +1,8 @@
 import { useResource } from "../lib/resource";
 import { Presence } from "../lib/motion";
 import { ModelPicker } from "../components/ModelPicker";
-import { effectiveReasoningSelection } from "@llm-chat/contracts";
+import { agentRuntime, effectiveReasoningSelection } from "@llm-chat/contracts";
+import { AcpAgentEditor } from "../components/agent/AcpAgentEditor";
 import { EnvironmentSettings } from "../components/EnvironmentSettings";
 import { InfoHint } from "../components/InfoHint";
 import { ReasoningSelect } from "../components/ReasoningControl";
@@ -131,6 +132,8 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
     );
   }
 
+  const isAcp = agentRuntime(agent.execution) === "acp";
+
   return (
     <>
       {error || catalogResource.error || skillsResource.error ? <ErrorState message={error || catalogResource.error || skillsResource.error!} onRetry={() => { if (!dirty) void agentResource.reload(); void catalogResource.reload(); void skillsResource.reload(); }} /> : null}
@@ -138,6 +141,7 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
         <h2>
           {agent.name}
           {agent.protected ? <span className="meta page-title-meta">{t("SettingsView.built_in")}</span> : null}
+          {isAcp ? <span className="tag accent" style={{ marginLeft: 8 }}>ACP</span> : null}
         </h2>
         <div className="actions">
           <button className="btn" onClick={() => navigate(routes.agents())}>{t("AgentEditorView.back_to_list")}</button>
@@ -146,6 +150,10 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
           </button>
         </div>
       </div>
+      {isAcp ? (
+        <AcpAgentEditor agent={agent} mutate={mutate} catalog={catalog} skills={skills} />
+      ) : (
+        <>
       <div className="tabs" role="tablist">
         {getTABS().map(([key, label]) => (
           <button
@@ -185,6 +193,8 @@ function AgentEditorContent({ agentId }: { agentId: string }) {
           {tab === "user" ? <UserProfileTab agent={agent} mutate={mutate} /> : null}
         </div>
       </div>
+        </>
+      )}
       <Presence>{leavePath ? <ConfirmModal title={t("AgentEditorView.discard_unsaved_changes")} message={t("AgentEditorView.changes_to_this_agent_have_not_been_saved")} confirmLabel={t("AgentEditorView.discard_changes")}
         onClose={() => setLeavePath(null)} onConfirm={() => {
           allowLeave.current = true;

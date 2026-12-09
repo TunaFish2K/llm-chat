@@ -23,6 +23,7 @@ import { formatTime, formatTokens } from "../lib/format";
 import { useStore } from "../lib/store";
 import { ConfirmModal, EmptyState, Field, Modal, Switch } from "../lib/ui";
 import { IconButton } from "../components/ui";
+import { AcpConnectionsPanel } from "../components/AcpConnectionsPanel";
 
 interface BalanceState {
   loading: boolean;
@@ -330,6 +331,7 @@ export function ConnectionsView({ embedded = false }: { embedded?: boolean } = {
               );
             })
           )}
+          <AcpConnectionsPanel />
         </div>
       </div>
 

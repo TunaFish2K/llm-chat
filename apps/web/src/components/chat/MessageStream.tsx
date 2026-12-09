@@ -483,6 +483,11 @@ function ToolCallDisclosure({ call, onInspect, imageJobs }: { call: ToolCallDto;
     <AnimatedDisclosure lazy className="tool-call" state={call.approvalState} summary={<>
         <Wrench size={15} aria-hidden="true" />
         <code className="tool-call-name" title={call.name}>{call.name}</code>
+        {call.origin === "platform" ? (
+          <span className="tag accent">{t("acp.tool_origin_platform")}</span>
+        ) : call.origin === "acp-native" ? (
+          <span className="tag">{t("acp.tool_origin_native")}</span>
+        ) : null}
         <ToolCallSummary call={call} />
         {call.error ? <span className="tool-error-summary" title={toolError(call)}>{toolError(call)}{toolStderr(call.output)}</span> : null}
         <span className="grow" />

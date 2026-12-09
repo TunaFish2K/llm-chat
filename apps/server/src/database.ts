@@ -1,8 +1,8 @@
 import { DEFAULT_MAX_IMAGE_UPLOAD_MIB, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_ATTACHMENT_BYTES, imageUploadLimits } from "@llm-chat/contracts";
 import { withMessage, errorI18n, type LocalizedMessage } from "@llm-chat/i18n";
 import { StoreError } from "./errors";
-import type { ConnectionRecord, ContextMessageRecord, ContextGenerationStep, GenerationRecord, GenerationStepCompactionRecord, AgentSnapshot } from "./generation-types";
-import { DEFAULT_AGENT_SYSTEM_PROMPT, effectiveModelId, resolveGenerationPlan } from "./generation-policy";
+import type { AcpProfileRecord, ConnectionRecord, ContextMessageRecord, ContextGenerationStep, ConversationAcpSessionRecord, GenerationRecord, GenerationStepCompactionRecord, AgentSnapshot } from "./generation-types";
+import { DEFAULT_AGENT_SYSTEM_PROMPT, effectiveModelId, resolveGenerationPlan, type ResolvedGenerationTarget } from "./generation-policy";
 import { repairTerminalToolCalls } from "./database-repair";
 import { migrateOfflineHistory } from "./offline-history";
 import { legacyToolPresentation } from "./tool-presentation";
@@ -13,6 +13,10 @@ import { dirname } from "node:path";
 import { migrateServiceSettings } from "./service-settings-migration";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import type {
+  AcpDetectedCapabilities,
+  AcpProfileDto,
+  AcpProfileInput,
+  AcpProfilePatch,
   AgentDto,
   AgentExecutionConfig,
   AgentSearchProvider,
@@ -36,6 +40,7 @@ import type {
   ConversationRoleplayState,
   GenerationCreatedDto,
   GenerationDto,
+  GenerationProtocol,
   GenerationSettings,
   GeneratedModelDto,
   FileAssetDto,
@@ -63,7 +68,11 @@ import type {
   VisionAnalysisDto
 } from "@llm-chat/contracts";
 import {
+  acpPresetIdSchema,
+  acpProfileInputSchema,
+  acpProfilePatchSchema,
   agentExecutionConfigSchema,
+  agentRuntime,
   agentSearchConfigSchema,
   agentRoleplayConfigSchema,
   agentUserProfileOverrideSchema,
@@ -260,7 +269,7 @@ function cacheStatements(sqlite: DatabaseSyncType, limit = 256): void {
 function migrate(sqlite: DatabaseSyncType): void {
   const current = Number((sqlite.prepare("PRAGMA user_version").get() as Row).user_version);
   // v40 was previously used for submission receipts; retain those tables when upgrading.
-  if (current > 53) throw withMessage(new Error(`数据库版本 ${current} 高于当前服务支持的版本`), "error.database_version_is_newer_than_this_service_supports", { value1: current });
+  if (current > 54) throw withMessage(new Error(`数据库版本 ${current} 高于当前服务支持的版本`), "error.database_version_is_newer_than_this_service_supports", { value1: current });
   sqlite.exec("BEGIN IMMEDIATE");
   try {
     sqlite.exec(MIGRATION_V1);
@@ -1419,6 +1428,44 @@ function migrate(sqlite: DatabaseSyncType): void {
       }
       sqlite.exec("PRAGMA user_version = 53;");
     }
+    if (current < 54) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS acp_profiles (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          preset TEXT NOT NULL DEFAULT 'custom',
+          command TEXT NOT NULL,
+          args_json TEXT NOT NULL DEFAULT '[]',
+          env_json TEXT NOT NULL DEFAULT '{}',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          detected_capabilities_json TEXT,
+          last_error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS conversation_acp_sessions (
+          conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+          acp_profile_id TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          acp_session_id TEXT NOT NULL,
+          config_fingerprint TEXT NOT NULL DEFAULT '',
+          prompt_hash TEXT NOT NULL DEFAULT '',
+          skill_root_path TEXT,
+          last_used_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      if (!hasColumn(sqlite, "mcp_servers", "acp_passthrough")) {
+        sqlite.exec("ALTER TABLE mcp_servers ADD COLUMN acp_passthrough INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn(sqlite, "mcp_servers", "detected_transport")) {
+        sqlite.exec("ALTER TABLE mcp_servers ADD COLUMN detected_transport TEXT");
+      }
+      if (!hasColumn(sqlite, "generation_tool_calls", "origin")) {
+        sqlite.exec("ALTER TABLE generation_tool_calls ADD COLUMN origin TEXT");
+      }
+      sqlite.exec("PRAGMA user_version = 54;");
+    }
     sqlite.exec("COMMIT");
   } catch (error) {
     sqlite.exec("ROLLBACK");
@@ -1771,21 +1818,35 @@ export class Store {
   }
 
   createAgent(input: AgentInput, avatarPng?: Uint8Array): AgentDto {
+    const isAcp = agentRuntime(input.execution) === "acp";
     const parsed = {
       card: characterCardV2Schema.parse(input.card),
-      execution: agentExecutionConfigSchema.parse({ ...input.execution, baseSystemPrompt: input.execution.baseSystemPrompt ?? DEFAULT_AGENT_SYSTEM_PROMPT }),
+      execution: agentExecutionConfigSchema.parse({
+        ...input.execution,
+        runtime: isAcp ? "acp" : "llm",
+        baseSystemPrompt: isAcp ? "" : (input.execution.baseSystemPrompt ?? DEFAULT_AGENT_SYSTEM_PROMPT),
+        ...(isAcp ? { modelId: null, visionModelId: null, environment: { type: "host" as const } } : {})
+      }),
       userProfile: agentUserProfileOverrideSchema.parse(input.userProfile),
-      roleplay: input.roleplay
-        ? ensureRoleplayDefaults(agentRoleplayConfigSchema.parse(input.roleplay))
-        : defaultRoleplayConfig(false)
+      roleplay: isAcp
+        ? defaultRoleplayConfig(false)
+        : input.roleplay
+          ? ensureRoleplayDefaults(agentRoleplayConfigSchema.parse(input.roleplay))
+          : defaultRoleplayConfig(false)
     };
     parsed.execution.tools.overrides = {
       ...parsed.execution.tools.overrides,
       ...Object.fromEntries(APP_TOOL_NAMES.map((name) => [name, false]))
     };
     for (const name of APP_TOOL_NAMES) delete parsed.execution.tools.directOverrides?.[name];
-    this.validateAgentModels(parsed.execution);
-    this.validateRoleplayScripts(parsed.roleplay);
+    if (isAcp) {
+      if (!parsed.execution.acp || !this.getAcpProfile(parsed.execution.acp.profileId)) {
+        throw withMessage(new StoreError("acp_profile_not_found", "ACP 后端连接不存在"), "error.acp_profile_not_found");
+      }
+    } else {
+      this.validateAgentModels(parsed.execution);
+      this.validateRoleplayScripts(parsed.roleplay);
+    }
     const id = randomUUID();
     const now = Date.now();
     this.sqlite.prepare(`
@@ -1806,18 +1867,39 @@ export class Store {
   updateAgent(id: string, patch: OptionalInput<AgentInput>): AgentDto | undefined {
     const current = this.getAgent(id);
     if (!current) return undefined;
-    if (current.execution.reasoningSelection && patch.execution && !patch.execution.reasoningSelection) {
+    const currentRuntime = agentRuntime(current.execution);
+    if (patch.execution?.runtime !== undefined && agentRuntime(patch.execution) !== currentRuntime) {
+      throw withMessage(new StoreError("agent_runtime_immutable", "已创建的 Agent 不能修改运行模式（LLM / ACP）"), "error.agent_runtime_immutable");
+    }
+    if (currentRuntime === "llm" && current.execution.reasoningSelection && patch.execution && !patch.execution.reasoningSelection) {
       throw withMessage(new StoreError("client_update_required", "请刷新页面后修改推理设置"), "error.reasoning_client_update_required");
     }
     const card = characterCardV2Schema.parse(patch.card ?? current.card);
+    const isAcp = currentRuntime === "acp";
     const execution = agentExecutionConfigSchema.parse({
       ...(patch.execution ?? current.execution),
-      baseSystemPrompt: patch.execution?.baseSystemPrompt ?? current.execution.baseSystemPrompt ?? DEFAULT_AGENT_SYSTEM_PROMPT
+      runtime: currentRuntime,
+      baseSystemPrompt: isAcp ? "" : (patch.execution?.baseSystemPrompt ?? current.execution.baseSystemPrompt ?? DEFAULT_AGENT_SYSTEM_PROMPT),
+      ...(isAcp ? { modelId: null, visionModelId: null, environment: { type: "host" as const } } : {})
     });
     const userProfile = agentUserProfileOverrideSchema.parse(patch.userProfile ?? current.userProfile);
-    const roleplay = ensureRoleplayDefaults(agentRoleplayConfigSchema.parse(patch.roleplay ?? current.roleplay));
-    this.validateAgentModels(execution);
-    this.validateRoleplayScripts(roleplay);
+    const roleplay = isAcp
+      ? defaultRoleplayConfig(false)
+      : ensureRoleplayDefaults(agentRoleplayConfigSchema.parse(patch.roleplay ?? current.roleplay));
+    if (isAcp) {
+      if (patch.roleplay?.enabled) {
+        throw new StoreError("acp_roleplay_forbidden", "ACP Agent 不支持角色扮演模式");
+      }
+      if (patch.execution?.environment?.type === "container") {
+        throw new StoreError("acp_container_forbidden", "ACP Agent 不支持会话容器模式");
+      }
+      if (!execution.acp || !this.getAcpProfile(execution.acp.profileId)) {
+        throw withMessage(new StoreError("acp_profile_not_found", "ACP 后端连接不存在"), "error.acp_profile_not_found");
+      }
+    } else {
+      this.validateAgentModels(execution);
+      this.validateRoleplayScripts(roleplay);
+    }
     this.sqlite.prepare(`
       UPDATE agents SET card_json = ?, execution_json = ?, user_profile_json = ?, roleplay_json = ?,
         revision = revision + 1, updated_at = ? WHERE id = ?
@@ -1971,6 +2053,7 @@ export class Store {
     const agent = this.getAgent(agentId);
     if (!agent) throw withMessage(new StoreError("agent_not_found", "Agent 不存在"), "error.agent_not_found");
     const overrides = conversationExecutionOverridesSchema.parse(input);
+    if (agentRuntime(agent.execution) === "acp") return overrides;
     if (!Object.hasOwn(overrides, "modelId") && !agent.execution.modelId && agent.lastSelectedModelId) {
       const model = this.getModel(agent.lastSelectedModelId);
       if (model?.enabled) overrides.modelId = model.id;
@@ -2038,18 +2121,29 @@ export class Store {
     const id = randomUUID();
     const now = Date.now();
     this.sqlite.prepare(`
-      INSERT INTO mcp_servers (id, name, url, headers_json, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, input.name, input.url, json(input.headers), input.enabled ? 1 : 0, now, now);
+      INSERT INTO mcp_servers (id, name, url, headers_json, enabled, acp_passthrough, detected_transport, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+    `).run(id, input.name, input.url, json(input.headers ?? {}), (input.enabled ?? true) ? 1 : 0, (input.acpPassthrough ?? false) ? 1 : 0, now, now);
     return this.listMcpServers().find((item) => item.id === id)!;
   }
 
   updateMcpServer(id: string, input: OptionalInput<McpServerInput>): McpServerDto | undefined {
     const current = this.getMcpServer(id);
     if (!current) return undefined;
+    const urlChanged = input.url !== undefined && input.url !== current.url;
     this.sqlite.prepare(`
-      UPDATE mcp_servers SET name = ?, url = ?, headers_json = ?, enabled = ?, last_error = NULL, updated_at = ? WHERE id = ?
-    `).run(input.name ?? current.name, input.url ?? current.url, json(input.headers ?? current.headers),
-      (input.enabled ?? current.enabled) ? 1 : 0, Date.now(), id);
+      UPDATE mcp_servers SET name = ?, url = ?, headers_json = ?, enabled = ?, acp_passthrough = ?,
+        detected_transport = ?, last_error = NULL, updated_at = ? WHERE id = ?
+    `).run(
+      input.name ?? current.name,
+      input.url ?? current.url,
+      json(input.headers ?? current.headers),
+      (input.enabled ?? current.enabled) ? 1 : 0,
+      (input.acpPassthrough ?? current.acpPassthrough) ? 1 : 0,
+      urlChanged ? null : (current.detectedTransport ?? null),
+      Date.now(),
+      id
+    );
     return this.listMcpServers().find((item) => item.id === id);
   }
 
@@ -2057,8 +2151,125 @@ export class Store {
     this.sqlite.prepare("UPDATE mcp_servers SET last_error = ?, updated_at = ? WHERE id = ?").run(error, Date.now(), id);
   }
 
+  setMcpServerTransport(id: string, transport: "http" | "sse" | null): void {
+    this.sqlite.prepare("UPDATE mcp_servers SET detected_transport = ?, updated_at = ? WHERE id = ?").run(transport, Date.now(), id);
+  }
+
   deleteMcpServer(id: string): boolean {
     return Number(this.sqlite.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id).changes) > 0;
+  }
+
+  listAcpProfiles(): AcpProfileDto[] {
+    return (this.sqlite.prepare("SELECT * FROM acp_profiles ORDER BY name COLLATE NOCASE").all() as Row[]).map(acpProfileDto);
+  }
+
+  getAcpProfile(id: string): AcpProfileRecord | undefined {
+    const row = this.sqlite.prepare("SELECT * FROM acp_profiles WHERE id = ?").get(id) as Row | undefined;
+    return row ? acpProfileRecord(row) : undefined;
+  }
+
+  createAcpProfile(input: AcpProfileInput): AcpProfileDto {
+    const parsed = acpProfileInputSchema.parse(input);
+    const id = randomUUID();
+    const now = Date.now();
+    this.sqlite.prepare(`
+      INSERT INTO acp_profiles (id, name, preset, command, args_json, env_json, enabled, detected_capabilities_json, last_error, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+    `).run(id, parsed.name, parsed.preset, parsed.command, json(parsed.args), json(parsed.env), parsed.enabled ? 1 : 0, now, now);
+    return acpProfileDto(this.sqlite.prepare("SELECT * FROM acp_profiles WHERE id = ?").get(id) as Row);
+  }
+
+  updateAcpProfile(id: string, patch: AcpProfilePatch): AcpProfileDto | undefined {
+    const current = this.getAcpProfile(id);
+    if (!current) return undefined;
+    const parsed = acpProfilePatchSchema.parse(patch);
+    const nextEnv = parsed.env === undefined ? current.env : { ...current.env, ...parsed.env };
+    if (parsed.env !== undefined) {
+      for (const [key, value] of Object.entries(parsed.env)) {
+        if (value === "") delete nextEnv[key];
+      }
+    }
+    const commandChanged = (parsed.command !== undefined && parsed.command !== current.command)
+      || (parsed.args !== undefined && json(parsed.args) !== json(current.args));
+    this.sqlite.prepare(`
+      UPDATE acp_profiles
+      SET name = ?, preset = ?, command = ?, args_json = ?, env_json = ?, enabled = ?,
+          detected_capabilities_json = ?, last_error = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(
+      parsed.name ?? current.name,
+      parsed.preset ?? current.preset,
+      parsed.command ?? current.command,
+      json(parsed.args ?? current.args),
+      json(nextEnv),
+      (parsed.enabled ?? current.enabled) ? 1 : 0,
+      commandChanged ? null : (current.detectedCapabilities ? json(current.detectedCapabilities) : null),
+      Date.now(),
+      id
+    );
+    return acpProfileDto(this.sqlite.prepare("SELECT * FROM acp_profiles WHERE id = ?").get(id) as Row);
+  }
+
+  setAcpProfileProbeResult(id: string, capabilities: AcpDetectedCapabilities | null, error: string | null): AcpProfileDto | undefined {
+    const current = this.getAcpProfile(id);
+    if (!current) return undefined;
+    const mergedCapabilities = capabilities
+      ? {
+          ...capabilities,
+          ...(capabilities.configOptions === undefined && current.detectedCapabilities?.configOptions
+            ? { configOptions: current.detectedCapabilities.configOptions }
+            : {})
+        }
+      : current.detectedCapabilities;
+    this.sqlite.prepare(`
+      UPDATE acp_profiles SET detected_capabilities_json = ?, last_error = ?, updated_at = ? WHERE id = ?
+    `).run(mergedCapabilities ? json(mergedCapabilities) : null, error, Date.now(), id);
+    return acpProfileDto(this.sqlite.prepare("SELECT * FROM acp_profiles WHERE id = ?").get(id) as Row);
+  }
+
+  deleteAcpProfile(id: string): boolean {
+    return Number(this.sqlite.prepare("DELETE FROM acp_profiles WHERE id = ?").run(id).changes) > 0;
+  }
+
+  getConversationAcpSession(conversationId: string): ConversationAcpSessionRecord | undefined {
+    const row = this.sqlite.prepare("SELECT * FROM conversation_acp_sessions WHERE conversation_id = ?").get(conversationId) as Row | undefined;
+    return row ? conversationAcpSessionRecord(row) : undefined;
+  }
+
+  listConversationAcpSessions(): ConversationAcpSessionRecord[] {
+    return (this.sqlite.prepare("SELECT * FROM conversation_acp_sessions").all() as Row[]).map(conversationAcpSessionRecord);
+  }
+
+  upsertConversationAcpSession(record: Omit<ConversationAcpSessionRecord, "createdAt">): ConversationAcpSessionRecord {
+    const now = Date.now();
+    this.sqlite.prepare(`
+      INSERT INTO conversation_acp_sessions (
+        conversation_id, acp_profile_id, cwd, acp_session_id, config_fingerprint, prompt_hash, skill_root_path, last_used_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET
+        acp_profile_id = excluded.acp_profile_id,
+        cwd = excluded.cwd,
+        acp_session_id = excluded.acp_session_id,
+        config_fingerprint = excluded.config_fingerprint,
+        prompt_hash = excluded.prompt_hash,
+        skill_root_path = excluded.skill_root_path,
+        last_used_at = excluded.last_used_at
+    `).run(
+      record.conversationId,
+      record.acpProfileId,
+      record.cwd,
+      record.acpSessionId,
+      record.configFingerprint,
+      record.promptHash,
+      record.skillRootPath,
+      record.lastUsedAt,
+      now
+    );
+    return this.getConversationAcpSession(record.conversationId)!;
+  }
+
+  deleteConversationAcpSession(conversationId: string): boolean {
+    return Number(this.sqlite.prepare("DELETE FROM conversation_acp_sessions WHERE conversation_id = ?").run(conversationId).changes) > 0;
   }
 
   listConnections(): ConnectionDto[] {
@@ -2766,8 +2977,11 @@ export class Store {
 
   listConversations(): ConversationDto[] {
     const conversations = (this.sqlite.prepare(`
-      SELECT c.*, a.execution_json AS agent_execution_json
-      FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id
+      SELECT c.*, a.execution_json AS agent_execution_json,
+        CASE WHEN cas.conversation_id IS NOT NULL THEN 1 ELSE 0 END AS acp_session_bound
+      FROM conversations c
+      LEFT JOIN agents a ON a.id = c.agent_id
+      LEFT JOIN conversation_acp_sessions cas ON cas.conversation_id = c.id
       ORDER BY c.updated_at DESC
     `).all() as Row[]).map(conversationDto);
     const activeByRoot = new Map<string, string>();
@@ -2783,8 +2997,12 @@ export class Store {
 
   getConversation(id: string): ConversationDto | undefined {
     const row = this.sqlite.prepare(`
-      SELECT c.*, a.execution_json AS agent_execution_json
-      FROM conversations c LEFT JOIN agents a ON a.id = c.agent_id WHERE c.id = ?
+      SELECT c.*, a.execution_json AS agent_execution_json,
+        CASE WHEN cas.conversation_id IS NOT NULL THEN 1 ELSE 0 END AS acp_session_bound
+      FROM conversations c
+      LEFT JOIN agents a ON a.id = c.agent_id
+      LEFT JOIN conversation_acp_sessions cas ON cas.conversation_id = c.id
+      WHERE c.id = ?
     `).get(id) as Row | undefined;
     if (!row) return undefined;
     const conversation = conversationDto(row);
@@ -2806,10 +3024,21 @@ export class Store {
     const agentId = "agentId" in input ? input.agentId : this.getSettings().defaultAgentId;
     const agent = this.getAgent(agentId);
     if (!agent) throw withMessage(new StoreError("agent_not_found", "Agent 不存在"), "error.agent_not_found");
+    const isAcp = agentRuntime(agent.execution) === "acp";
+    const workspacePath = "workspacePath" in input ? input.workspacePath ?? null : null;
+    if (isAcp) {
+      const profileId = agent.execution.acp?.profileId;
+      const profile = profileId ? this.getAcpProfile(profileId) : undefined;
+      if (!profile) throw withMessage(new StoreError("acp_profile_not_found", "ACP 后端连接不存在"), "error.acp_profile_not_found");
+      if (!profile.enabled) throw withMessage(new StoreError("acp_profile_disabled", "ACP 后端连接已停用"), "error.acp_profile_disabled");
+      if (!workspacePath?.trim()) {
+        throw withMessage(new StoreError("acp_workspace_required", "ACP 会话开始前必须先选择工作目录"), "error.acp_workspace_required");
+      }
+    }
     const overrides = conversationExecutionOverridesSchema.parse("agentId" in input
       ? this.newConversationOverrides(agentId, input.executionOverrides)
       : this.newConversationOverrides(agentId, { contextPolicy: input.contextPolicy }));
-    const modelId = effectiveModelId(agent.execution, overrides);
+    const modelId = isAcp ? null : effectiveModelId(agent.execution, overrides);
     if (modelId) this.validateAgentModel(modelId);
     const contextPolicy = overrides.contextPolicy ?? agent.execution.contextPolicy;
     this.sqlite.prepare(`
@@ -2817,7 +3046,7 @@ export class Store {
         agent_id, execution_overrides_json, workspace_path, created_at, updated_at)
       VALUES (?, ?, '', ?, ?, '', NULL, ?, ?, ?, ?, ?)
     `).run(id, input.title ?? "新对话", contextPolicy, modelId, agent.id, json(overrides),
-      "workspacePath" in input ? input.workspacePath ?? null : null, now, now);
+      workspacePath, now, now);
     this.sqlite.prepare(`
       INSERT OR IGNORE INTO conversation_family_state (root_conversation_id, active_conversation_id, updated_at)
       VALUES (?, ?, ?)
@@ -2877,10 +3106,12 @@ export class Store {
           VALUES (?, ?, 1, 'assistant', ?, NULL, ?, ?)
         `).run(randomUUID(), conversation.id, greetingSnapshot.variants[activeIndex]!, now, json(greetingSnapshot));
       }
+      const resolved = this.resolveGeneration(conversation);
       const generation = this.insertMessageGeneration(
         conversation,
         input.text,
-        this.resolveGeneration(conversation).snapshot,
+        resolved.target,
+        resolved.snapshot,
         input.assetIds ?? input.imageAssetIds ?? []
       );
       return {
@@ -2896,25 +3127,38 @@ export class Store {
     return this.transaction(() => {
       const current = this.getConversation(id);
       if (!current) return undefined;
+      const currentAgent = current.agentId ? this.getAgent(current.agentId) : undefined;
+      const currentIsAcp = agentRuntime(currentAgent?.execution) === "acp" || Boolean(this.getConversationAcpSession(id));
       const switchingAgent = patch.agentId !== undefined && patch.agentId !== current.agentId;
       const agentId = patch.agentId === undefined ? current.agentId : patch.agentId;
       const agent = agentId ? this.getAgent(agentId) : undefined;
       if (agentId && !agent) throw withMessage(new StoreError("agent_not_found", "Agent 不存在"), "error.agent_not_found");
+      if (switchingAgent) {
+        if (currentIsAcp) {
+          throw withMessage(new StoreError("acp_agent_locked", "ACP 会话不支持中途切换 Agent，请新建会话"), "error.acp_agent_locked");
+        }
+        if (agent && agentRuntime(agent.execution) === "acp") {
+          throw withMessage(new StoreError("conversation_runtime_mismatch", "已有会话不支持在标准 LLM 与 ACP 之间切换"), "error.conversation_runtime_mismatch");
+        }
+      }
+      if (currentIsAcp && patch.workspacePath !== undefined && patch.workspacePath !== current.workspacePath) {
+        throw withMessage(new StoreError("acp_workspace_locked", "ACP 会话已绑定工作目录，不支持中途切换，请新建会话"), "error.acp_workspace_locked");
+      }
       const legacyOverrides: ConversationExecutionOverrides = {
         ...current.executionOverrides,
         ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
         ...(patch.contextPolicy !== undefined ? { contextPolicy: patch.contextPolicy } : {})
       };
-      if (patch.modelId !== undefined && patch.modelId !== null) this.validateAgentModel(patch.modelId);
-      if (!switchingAgent && current.executionOverrides.reasoningSelection && patch.executionOverrides &&
+      if (!currentIsAcp && patch.modelId !== undefined && patch.modelId !== null) this.validateAgentModel(patch.modelId);
+      if (!currentIsAcp && !switchingAgent && current.executionOverrides.reasoningSelection && patch.executionOverrides &&
           !patch.executionOverrides.reasoningSelection && patch.executionOverrides.reasoningEffort !== undefined) {
         throw withMessage(new StoreError("client_update_required", "请刷新页面后修改推理设置"), "error.reasoning_client_update_required");
       }
       const executionOverrides = switchingAgent
         ? conversationExecutionOverridesSchema.parse({})
         : conversationExecutionOverridesSchema.parse(patch.executionOverrides ?? legacyOverrides);
-      const modelId = agent ? effectiveModelId(agent.execution, executionOverrides) : null;
-      const selectedModel = !switchingAgent && modelId && (patch.modelId !== undefined ||
+      const modelId = currentIsAcp ? null : (agent ? effectiveModelId(agent.execution, executionOverrides) : null);
+      const selectedModel = !currentIsAcp && !switchingAgent && modelId && (patch.modelId !== undefined ||
         (patch.executionOverrides?.modelId !== undefined && patch.executionOverrides.modelId !== current.executionOverrides.modelId));
       if (selectedModel && agentId) this.rememberAgentModel(agentId, modelId);
       const contextPolicy = executionOverrides.contextPolicy ?? agent?.execution.contextPolicy ?? current.contextPolicy;
@@ -3088,10 +3332,12 @@ export class Store {
       let generation: GenerationCreatedDto | null = null;
       if (input.mode === "edit") {
         const forkConversation = this.getConversation(fork.id)!;
+        const resolved = this.resolveGeneration(forkConversation);
         generation = this.insertMessageGeneration(
           forkConversation,
           input.text ?? "",
-          this.resolveGeneration(forkConversation).snapshot,
+          resolved.target,
+          resolved.snapshot,
           input.assetIds ?? input.imageAssetIds
         );
       }
@@ -3268,11 +3514,16 @@ export class Store {
 
   resolveGeneration(conversation: ConversationDto, generationKind: RoleplayGenerationTrigger = "normal") {
     const agent = conversation.agentId ? this.getAgent(conversation.agentId) : undefined;
-    const modelId = agent ? effectiveModelId(agent.execution, conversation.executionOverrides) : null;
+    const isAcp = agentRuntime(agent?.execution) === "acp";
+    const acpProfile = isAcp && agent?.execution.acp?.profileId
+      ? this.getAcpProfile(agent.execution.acp.profileId)
+      : undefined;
+    const modelId = !isAcp && agent ? effectiveModelId(agent.execution, conversation.executionOverrides) : null;
     const model = modelId ? this.getModel(modelId) : undefined;
     return resolveGenerationPlan({
       conversation, agent, model,
       connection: model?.enabled ? this.getConnection(model.connectionId) : undefined,
+      acpProfile,
       userProfile: this.getSettings().userProfile,
       roleplayState: this.getConversationRoleplayState(conversation.id),
       generationKind
@@ -3288,7 +3539,7 @@ export class Store {
         ? "continue"
         : "normal";
       const resolved = this.resolveGeneration(conversation, generationKind);
-      return this.insertMessageGeneration(conversation, text, resolved.snapshot, assetIds);
+      return this.insertMessageGeneration(conversation, text, resolved.target, resolved.snapshot, assetIds);
     });
   }
 
@@ -3374,7 +3625,8 @@ export class Store {
         const ids = item.attachments.map((asset) => asset.id);
         validate(ids);
         const conversation = this.getConversation(conversationId)!;
-        const result = this.insertMessageGeneration(conversation, item.text, this.resolveGeneration(conversation).snapshot, ids);
+        const resolved = this.resolveGeneration(conversation);
+        const result = this.insertMessageGeneration(conversation, item.text, resolved.target, resolved.snapshot, ids);
         this.sqlite.prepare("UPDATE conversations SET draft = ? WHERE id = ?").run(conversation.draft, conversationId);
         this.sqlite.prepare("UPDATE queued_messages SET status = 'dispatching', generation_id = ? WHERE id = ?").run(result.generationId, item.id);
         this.sqlite.exec("RELEASE queue_dispatch");
@@ -3394,10 +3646,10 @@ export class Store {
       if (!message) throw withMessage(new StoreError("message_not_found", "助手消息不存在"), "error.assistant_message_not_found");
       const conversation = this.getConversation(String(message.conversation_id));
       if (!conversation) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
-      const { model, connection, snapshot } = this.resolveGeneration(conversation, "regenerate");
+      const { target, snapshot } = this.resolveGeneration(conversation, "regenerate");
       const max = this.sqlite.prepare("SELECT COALESCE(MAX(version), 0) AS value FROM generations WHERE assistant_message_id = ?").get(assistantMessageId) as Row;
       const generationId = randomUUID();
-      this.insertGeneration(generationId, assistantMessageId, Number(max.value) + 1, connection, model, snapshot, Date.now());
+      this.insertGeneration(generationId, assistantMessageId, Number(max.value) + 1, target, snapshot, Date.now());
       this.sqlite.prepare("UPDATE messages SET active_generation_id = ? WHERE id = ?").run(generationId, assistantMessageId);
       return { assistantMessageId, generationId };
     });
@@ -3419,8 +3671,7 @@ export class Store {
     id: string,
     assistantMessageId: string,
     version: number,
-    connection: ConnectionRecord,
-    model: ModelDto,
+    target: ResolvedGenerationTarget,
     snapshot: AgentSnapshot,
     now: number
   ): void {
@@ -3429,20 +3680,18 @@ export class Store {
         connection_name, protocol, model_key, model_display_name, settings_json,
         agent_id, agent_name, agent_revision, agent_snapshot_json, generation_kind, created_at)
       VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, assistantMessageId, version, connection.id, model.id, connection.name, resolveModelProtocol(model, connection), model.modelKey,
-      model.displayName, json(snapshot.execution.settings), snapshot.agentId, snapshot.name, snapshot.revision,
+    `).run(id, assistantMessageId, version, target.connectionId, target.modelId, target.connectionName, target.protocol, target.modelKey,
+      target.modelDisplayName, json(snapshot.execution.settings), snapshot.agentId, snapshot.name, snapshot.revision,
       json(snapshot), snapshot.generationKind, now);
   }
 
   private insertMessageGeneration(
     conversation: ConversationDto,
     text: string,
+    target: ResolvedGenerationTarget,
     snapshot: AgentSnapshot,
     assetIds: string[] = []
   ): GenerationCreatedDto {
-    const model = this.getModel(snapshot.execution.modelId);
-    const connection = model?.enabled ? this.getConnection(model.connectionId) : undefined;
-    if (!model || !connection) throw withMessage(new StoreError("conversation_model_required", "会话当前模型不可用，请重新选择"), "error.the_conversation_s_model_is_unavailable_select_another_model");
     const now = Date.now();
     const max = this.sqlite.prepare("SELECT COALESCE(MAX(ordinal), 0) AS value FROM messages WHERE conversation_id = ?").get(conversation.id) as Row;
     const userMessageId = randomUUID();
@@ -3460,7 +3709,7 @@ export class Store {
       VALUES (?, ?, ?, 'assistant', NULL, ?, ?)
     `)
       .run(assistantMessageId, conversation.id, userOrdinal + 1, generationId, now);
-    this.insertGeneration(generationId, assistantMessageId, 1, connection, model, snapshot, now);
+    this.insertGeneration(generationId, assistantMessageId, 1, target, snapshot, now);
     const titleSource = text || this.getFileAsset(assetIds[0] ?? "")?.fileName || "文件对话";
     const title = conversation.title === "新对话" ? titleFrom(titleSource) : conversation.title;
     this.sqlite.prepare("UPDATE conversations SET title = ?, draft = '', updated_at = ? WHERE id = ?")
@@ -3526,7 +3775,7 @@ export class Store {
       displayName: String(row.model_display_name ?? row.model_key),
       modelKey: String(row.model_key),
       connectionName: String(row.connection_name),
-      protocol: row.protocol as ProviderProtocol
+      protocol: row.protocol as GenerationProtocol
     } : null;
   }
 
@@ -3630,7 +3879,7 @@ export class Store {
       connectionId: String(row.connection_id),
       modelId: String(row.model_id),
       modelKey: String(row.model_key),
-      protocol: row.protocol as ProviderProtocol,
+      protocol: row.protocol as GenerationProtocol,
       settings: parseGenerationSettings(row.settings_json),
       generationKind: (row.generation_kind ?? "normal") as RoleplayGenerationTrigger,
       agentSnapshot,
@@ -3673,18 +3922,19 @@ export class Store {
     call: { id: string; name: string; arguments: string },
     index: number,
     stepIndex: number,
-    requiresApproval: boolean
+    requiresApproval: boolean,
+    origin?: "platform" | "acp-native"
   ): ToolCallDto {
     const state = requiresApproval ? "pending" : "auto";
     const existing = this.sqlite.prepare("SELECT generation_id, step_index FROM generation_tool_calls WHERE id = ?").get(call.id) as Row | undefined;
     const id = existing && (String(existing.generation_id) !== generationId || Number(existing.step_index) !== stepIndex) ? randomUUID() : call.id;
     this.sqlite.prepare(`
       INSERT INTO generation_tool_calls
-        (id, generation_id, call_index, step_index, name, arguments_json, approval_state, requires_approval, provider_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, generation_id, call_index, step_index, name, arguments_json, approval_state, requires_approval, provider_id, origin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, arguments_json = excluded.arguments_json,
-        provider_id = excluded.provider_id
-    `).run(id, generationId, index, stepIndex, call.name, call.arguments, state, requiresApproval ? 1 : 0, call.id);
+        provider_id = excluded.provider_id, origin = COALESCE(excluded.origin, generation_tool_calls.origin)
+    `).run(id, generationId, index, stepIndex, call.name, call.arguments, state, requiresApproval ? 1 : 0, call.id, origin ?? null);
     return this.getToolCall(id)!;
   }
 
@@ -4074,7 +4324,7 @@ export class Store {
       generationKind: (row.generation_kind ?? "normal") as RoleplayGenerationTrigger,
       status: row.status as GenerationDto["status"],
       connectionName: String(row.connection_name),
-      protocol: row.protocol as ProviderProtocol,
+      protocol: row.protocol as GenerationProtocol,
       modelKey: String(row.model_key),
       settings: parseGenerationSettings(row.settings_json),
       generatedAgent: row.agent_name ? {
@@ -4242,6 +4492,7 @@ function conversationDto(row: Row): ConversationDto {
     agentId: textOrNull(row.agent_id),
     executionOverrides,
     workspacePath: textOrNull(row.workspace_path),
+    ...(row.acp_session_bound !== undefined ? { acpSessionBound: Boolean(row.acp_session_bound) } : {}),
     forkedFrom: row.parent_conversation_id ? {
       conversationId: String(row.parent_conversation_id),
       messageId: textOrNull(row.forked_from_message_id),
@@ -4337,12 +4588,14 @@ function fileAssetRecord(row: Row): FileAssetRecord {
 
 function toolCallDto(row: Row, artifacts: FileAssetDto[] = []): ToolCallDto {
   const presentation = row.presentation_json ? parse<import("@llm-chat/contracts").ToolPresentation>(String(row.presentation_json), {}) : legacyToolPresentation(String(row.name), String(row.arguments_json), textOrNull(row.output), textOrNull(row.error));
+  const origin = row.origin === "platform" || row.origin === "acp-native" ? row.origin : undefined;
   return {
     id: String(row.id),
     providerId: String(row.provider_id ?? row.id),
     index: Number(row.call_index),
     stepIndex: Number(row.step_index ?? Math.floor(Number(row.call_index) / 1000)),
     name: String(row.name),
+    ...(origin ? { origin } : {}),
     ...(presentation ? { presentation } : {}),
     ...(row.error_i18n_json ? { errorI18n: parse<LocalizedMessage>(row.error_i18n_json, undefined!) } : {}),
     arguments: String(row.arguments_json),
@@ -4363,9 +4616,50 @@ function mcpServerDto(row: Row): McpServerDto {
     url: String(row.url),
     headerNames: Object.keys(parse<Record<string, string>>(row.headers_json, {})),
     enabled: Boolean(row.enabled),
+    acpPassthrough: Boolean(row.acp_passthrough),
+    detectedTransport: row.detected_transport === "http" || row.detected_transport === "sse" ? row.detected_transport : null,
     lastError: textOrNull(row.last_error),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at)
+  };
+}
+
+function acpProfileDto(row: Row): AcpProfileDto {
+  const env = parse<Record<string, string>>(row.env_json, {});
+  const preset = acpPresetIdSchema.safeParse(row.preset ?? "custom");
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    preset: preset.success ? preset.data : "custom",
+    command: String(row.command),
+    args: parse<string[]>(row.args_json, []),
+    envNames: Object.keys(env),
+    enabled: Boolean(row.enabled),
+    detectedCapabilities: row.detected_capabilities_json ? parse<AcpDetectedCapabilities | null>(row.detected_capabilities_json, null) : null,
+    lastError: textOrNull(row.last_error),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at)
+  };
+}
+
+function acpProfileRecord(row: Row): AcpProfileRecord {
+  return {
+    ...acpProfileDto(row),
+    env: parse<Record<string, string>>(row.env_json, {})
+  };
+}
+
+function conversationAcpSessionRecord(row: Row): ConversationAcpSessionRecord {
+  return {
+    conversationId: String(row.conversation_id),
+    acpProfileId: String(row.acp_profile_id),
+    cwd: String(row.cwd),
+    acpSessionId: String(row.acp_session_id),
+    configFingerprint: String(row.config_fingerprint ?? ""),
+    promptHash: String(row.prompt_hash ?? ""),
+    skillRootPath: textOrNull(row.skill_root_path),
+    lastUsedAt: Number(row.last_used_at),
+    createdAt: Number(row.created_at)
   };
 }
 

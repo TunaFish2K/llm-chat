@@ -1,7 +1,7 @@
 import { readSubmission, saveSubmission, submissionStore, waitForSubmission, type Submission, type SubmissionActions } from "../../lib/submission";
 import { PopoverLayer, Presence } from "../../lib/motion";
 import { useEscapeAction } from "../../lib/mobile-navigation";
-import { MAX_ATTACHMENTS_PER_MESSAGE, effectiveReasoningSelection, legacyReasoningSelection, type ReasoningSelection } from "@llm-chat/contracts";
+import { MAX_ATTACHMENTS_PER_MESSAGE, agentRuntime, effectiveReasoningSelection, legacyReasoningSelection, type AcpConfigOptionDto, type ReasoningSelection } from "@llm-chat/contracts";
 import { errorDisplayMessage, useErrorState } from "../../lib/error-display";
 import { t, useLocale, localized } from "../../lib/i18n";
 import { offlineStore } from "../../lib/offline-history";
@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   Minimize2,
   MoreHorizontal,
+  RotateCcw,
   Send,
   Settings2,
   Zap,
@@ -101,6 +102,7 @@ export const Composer = memo(function Composer({
   const agents = useStore(appStore, (state) => state.agents);
   const models = useStore(appStore, (state) => state.models);
   const connections = useStore(appStore, (state) => state.connections);
+  const acpProfiles = useStore(appStore, (state) => state.acpProfiles);
   const selectMessages = useMemo(() => createComposerMessageSelector(isGenerationActive), [conversation?.id]);
   const { messageCount, active, pendingApprovals, pausedContinue } = useStore(appStore, (state) =>
     selectMessages(conversation ? state.messages[conversation.id] ?? EMPTY_MESSAGES : EMPTY_MESSAGES)
@@ -112,6 +114,7 @@ export const Composer = memo(function Composer({
     agents.find((agent) => agent.id === settings?.defaultAgentId) ?? agents[0];
   const initialOverrides = (agentId: string | null, overrides: ConversationExecutionOverrides = {}) => {
     const agent = agents.find((item) => item.id === agentId) ?? fallbackAgent;
+    if (agentRuntime(agent?.execution) === "acp") return overrides;
     const remembered = models.find((item) => item.id === agent?.lastSelectedModelId && item.enabled &&
       connections.some((connection) => connection.id === item.connectionId));
     return !Object.hasOwn(overrides, "modelId") && !agent?.execution.modelId && remembered
@@ -151,6 +154,17 @@ export const Composer = memo(function Composer({
 
   const effectiveAgentId = conversation?.agentId ?? newAgentId ?? fallbackAgent?.id ?? "";
   const effectiveAgent = agents.find((agent) => agent.id === effectiveAgentId);
+  const isAcpAgent = agentRuntime(effectiveAgent?.execution) === "acp";
+  const isAcpConversation = Boolean(conversation && (isAcpAgent || conversation.acpSessionBound));
+  const acpProfile = isAcpAgent
+    ? acpProfiles.find((profile) => profile.id === effectiveAgent?.execution.acp?.profileId)
+    : undefined;
+  const acpConfigOptions = acpProfile?.detectedCapabilities?.configOptions ?? [];
+  const selectableAgents = useMemo(() => {
+    if (!conversation) return agents;
+    if (isAcpConversation) return agents.filter((agent) => agent.id === effectiveAgentId);
+    return agents.filter((agent) => agentRuntime(agent.execution) !== "acp");
+  }, [agents, conversation, isAcpConversation, effectiveAgentId]);
   useEffect(() => {
     if (conversation || text || attachments.length || explicitNewModel.current) return;
     setNewOverrides((current) => {
@@ -184,17 +198,22 @@ export const Composer = memo(function Composer({
   const effectiveModelId =
     conversation?.modelId ?? (explicitModel !== undefined ? explicitModel : effectiveAgent?.execution.modelId) ?? null;
   const effectiveModel = models.find((model) => model.id === effectiveModelId);
-  const modelAvailable = Boolean(
-    effectiveModel?.enabled && connections.some((connection) => connection.id === effectiveModel.connectionId)
-  );
+  const modelAvailable = isAcpAgent
+    ? Boolean(acpProfile?.enabled)
+    : Boolean(
+      effectiveModel?.enabled && connections.some((connection) => connection.id === effectiveModel.connectionId)
+    );
   const visionModel = models.find((model) => model.id === effectiveAgent?.execution.visionModelId);
-  const imageConfigured = Boolean(
-    effectiveModel?.capabilities.imageInput || (visionModel?.enabled && visionModel.capabilities.imageInput)
-  );
+  const imageConfigured = isAcpAgent
+    ? Boolean(acpProfile?.detectedCapabilities?.imageInput)
+    : Boolean(
+      effectiveModel?.capabilities.imageInput || (visionModel?.enabled && visionModel.capabilities.imageInput)
+    );
   const inheritedReasoning = effectiveReasoningSelection(effectiveAgent?.execution ?? {});
   const selectedReasoning = overrides.reasoningSelection ?? (overrides.reasoningEffort !== undefined ? legacyReasoningSelection(overrides.reasoningEffort) : undefined);
   const workspace = conversation?.workspacePath ?? newWorkspace;
-  const greetings = effectiveAgent && settings ? greetingOptions(effectiveAgent, settings) : [];
+  const acpWorkspaceMissing = isAcpAgent && !workspace;
+  const greetings = !isAcpAgent && effectiveAgent && settings ? greetingOptions(effectiveAgent, settings) : [];
   const quickReplies = roleplayAgent && roleplayState
     ? roleplayAgent.roleplay.quickReplySets
         .filter((set) => set.enabled && roleplayState.enabledQuickReplySetIds.includes(set.id))
@@ -248,10 +267,10 @@ export const Composer = memo(function Composer({
       if (explicitSelection || next.modelId !== overrides.modelId) explicitNewModel.current = Object.hasOwn(next, "modelId");
       setNewOverrides(initialOverrides(effectiveAgentId, next));
     }
-    const remember = typeof next.modelId === "string" && (explicitSelection || next.modelId !== overrides.modelId);
+    const remember = !isAcpAgent && typeof next.modelId === "string" && (explicitSelection || next.modelId !== overrides.modelId);
     try {
       if (conversation) {
-        await updateConversationImmediately(conversation.id, explicitSelection && typeof next.modelId === "string"
+        await updateConversationImmediately(conversation.id, !isAcpAgent && explicitSelection && typeof next.modelId === "string"
           ? { modelId: next.modelId } : { executionOverrides: next });
         void refreshConversations().catch(() => {});
       } else if (remember) await serializeModelSelection(effectiveAgentId, () => endpoints.selectAgentModel(effectiveAgentId, next.modelId!));
@@ -276,6 +295,24 @@ export const Composer = memo(function Composer({
     if (value === undefined) delete next.reasoningSelection;
     else next.reasoningSelection = value;
     void saveOverrides(next).catch(() => undefined);
+  };
+
+  const chooseAcpOverride = (key: "acpModelValue" | "acpEffortValue" | "acpModeValue", value: string) => {
+    const next = { ...overrides };
+    if (!value) delete next[key];
+    else next[key] = value;
+    void saveOverrides(next).catch(() => undefined);
+  };
+
+  const resetAcpSession = async () => {
+    if (!conversation) return;
+    try {
+      await endpoints.resetConversationAcpSession(conversation.id);
+      await refreshConversations();
+      toast("success", localized("acp.reset_session_done"));
+    } catch (error) {
+      toastError(error);
+    }
   };
 
   const applyAgent = async (agentId: string) => {
@@ -381,8 +418,12 @@ export const Composer = memo(function Composer({
   const sendMessage = async (overrideText?: string, steer = false, retry?: Submission) => {
     const originalText = overrideText ?? text;
     if (sendingRef.current || (conversationId && !conversation) || (!retry && ((!originalText.trim() && !attachments.length) || uploading))) return;
+    if (!retry && acpWorkspaceMissing) {
+      toast("error", localized("acp.workspace_required_hint"));
+      return;
+    }
     if (!retry && (!effectiveAgent || !modelAvailable)) {
-      toast("error", localized(!effectiveAgent ? "Composer.select_an_agent_first" : "Composer.select_an_available_model_first"));
+      toast("error", localized(!effectiveAgent ? "Composer.select_an_agent_first" : isAcpAgent ? "acp.select_profile" : "Composer.select_an_available_model_first"));
       return;
     }
     if (!retry && attachments.some(asset => asset.kind === "image") && !imageConfigured) {
@@ -432,7 +473,7 @@ export const Composer = memo(function Composer({
       return ownsInput;
     };
     const execute = async () => {
-      if (!attempt.prepared && conversation && roleplayAgent && roleplayState && quickReplies.some(reply => reply.mode === "script" && reply.autoTriggers.includes("before_send"))) {
+      if (!isAcpAgent && !attempt.prepared && conversation && roleplayAgent && roleplayState && quickReplies.some(reply => reply.mode === "script" && reply.autoTriggers.includes("before_send"))) {
         const automated = await endpoints.executeRoleplayScript(conversation.id, { trigger: "before_send", draft: attempt.originalText.trim(), clientSubmissionId: attempt.id }, deadline);
         onRoleplayStateChange(automated.state);
         attempt.text = (automated.sendText ?? automated.draft ?? attempt.text).trim();
@@ -457,7 +498,7 @@ export const Composer = memo(function Composer({
         trackGeneration(result.conversation.id, result.generation.assistantMessageId, result.generation.generationId);
         if (attempt.cancelRequested) void endpoints.cancelGeneration(result.conversation.id, result.generation.generationId).catch(toastError);
         if (ownsInput) navigateIfCurrent(routes.chat(result.conversation.id), navigation);
-        if (effectiveAgent?.roleplayEnabled) void endpoints.executeRoleplayScript(result.conversation.id, { trigger: "new_chat", draft: "", clientSubmissionId: attempt.id }).catch(() => {});
+        if (!isAcpAgent && effectiveAgent?.roleplayEnabled) void endpoints.executeRoleplayScript(result.conversation.id, { trigger: "new_chat", draft: "", clientSubmissionId: attempt.id }).catch(() => {});
         syncAfterSend([refreshConversations(), loadMessages(result.conversation.id)]);
       } else {
         if (attempt.kind === "send") {
@@ -601,6 +642,7 @@ export const Composer = memo(function Composer({
     (!text.trim() && !attachments.length) ||
     !effectiveAgent ||
     !modelAvailable ||
+    acpWorkspaceMissing ||
     (attachments.some((asset) => asset.kind === "image") && !imageConfigured);
 
   return (
@@ -648,7 +690,13 @@ export const Composer = memo(function Composer({
                 className="composer-input"
                 aria-label={t("Composer.enter_a_message")}
                 placeholder={
-                  !effectiveAgent ? t("Composer.select_an_agent_first_2") : !modelAvailable ? t("Composer.select_a_model_first") : t("Composer.type_a_message")
+                  !effectiveAgent
+                    ? t("Composer.select_an_agent_first_2")
+                    : acpWorkspaceMissing
+                      ? t("acp.workspace_required_hint")
+                      : !modelAvailable
+                        ? (isAcpAgent ? t("acp.select_profile") : t("Composer.select_a_model_first"))
+                        : t("Composer.type_a_message")
                 }
                 value={text}
                 rows={2}
@@ -675,6 +723,14 @@ export const Composer = memo(function Composer({
               {attachments.some((asset) => asset.kind === "image") && !imageConfigured ? (
                 <p className="composer-warning">{t("Composer.this_model_does_not_support_images_and_the_agent_has")}</p>
               ) : null}
+              {acpWorkspaceMissing ? (
+                <p className="composer-warning">
+                  {t("acp.workspace_required_hint")}{" "}
+                  <button type="button" className="link-button" onClick={() => setPickingWorkspace(true)}>
+                    {t("SettingsView.choose_working_directory")}
+                  </button>
+                </p>
+              ) : null}
               {quickReplies.some((reply) => reply.pinned) ? (
                 <div className="quick-reply-row" aria-label={t("Composer.quick_replies")}>
                   {quickReplies.filter((reply) => reply.pinned).map((reply) => (
@@ -687,19 +743,39 @@ export const Composer = memo(function Composer({
 
               <div className="composer-tools" ref={toolbar.ref} data-compact={toolbar.compact || undefined}>
                 <div className="composer-tool-scroll">
-                  {!toolbar.foldAgent ? <AgentPicker agents={agents} value={effectiveAgentId} disabled={controlsDisabled} onChange={chooseAgent} /> : null}
+                  {!toolbar.foldAgent ? (
+                    <AgentPicker
+                      agents={selectableAgents}
+                      value={effectiveAgentId}
+                      disabled={controlsDisabled || isAcpConversation}
+                      title={isAcpConversation ? t("acp.workspace_locked_hint") : undefined}
+                      onChange={chooseAgent}
+                    />
+                  ) : null}
 
-                  <ModelPicker
-                    effectiveModelId={effectiveModelId}
-                    explicitValue={explicitModel === undefined ? INHERIT : explicitModel ?? NO_MODEL}
-                    agentModelId={effectiveAgent?.execution.modelId ?? null}
-                    models={models}
-                    connections={connections}
-                    disabled={controlsDisabled}
-                    onChange={chooseModel}
-                  />
+                  {isAcpAgent ? (
+                    <AcpComposerPickers
+                      options={acpConfigOptions}
+                      overrides={overrides}
+                      defaults={effectiveAgent?.execution.acp}
+                      disabled={controlsDisabled}
+                      onChange={chooseAcpOverride}
+                    />
+                  ) : (
+                    <>
+                      <ModelPicker
+                        effectiveModelId={effectiveModelId}
+                        explicitValue={explicitModel === undefined ? INHERIT : explicitModel ?? NO_MODEL}
+                        agentModelId={effectiveAgent?.execution.modelId ?? null}
+                        models={models}
+                        connections={connections}
+                        disabled={controlsDisabled}
+                        onChange={chooseModel}
+                      />
 
-                  <ReasoningPicker value={selectedReasoning} inherited={inheritedReasoning} model={effectiveModel} disabled={controlsDisabled} onChange={chooseReasoning} />
+                      <ReasoningPicker value={selectedReasoning} inherited={inheritedReasoning} model={effectiveModel} disabled={controlsDisabled} onChange={chooseReasoning} />
+                    </>
+                  )}
 
                   <Popover.Root modal={false} open={settingsOpen} onOpenChange={(open) => { if (open) setTypographyOpen(false); setSettingsOpen(open); }}>
                     {typographyOpen ? <Popover.Anchor virtualRef={inputAreaRef} /> : null}
@@ -718,14 +794,27 @@ export const Composer = memo(function Composer({
                         <ChatTypographySettings />
                       </> : <>
                       <button type="button" onClick={() => setTypographyOpen(true)}><span><strong>{t("SettingsView.chat_typography")}</strong><small>{t("Composer.font_size_letter_spacing_and_line_height")}</small></span></button>
-                      {toolbar.foldAgent ? <AgentPicker menuItem agents={agents} value={effectiveAgentId} disabled={controlsDisabled}
+                      {toolbar.foldAgent ? <AgentPicker menuItem agents={selectableAgents} value={effectiveAgentId} disabled={controlsDisabled || isAcpConversation}
+                        title={isAcpConversation ? t("acp.workspace_locked_hint") : undefined}
                         onChange={(id) => { setSettingsOpen(false); chooseAgent(id); }} /> : null}
-                      <button type="button" aria-label={t("SettingsView.choose_working_directory")} onClick={() => { setSettingsOpen(false); setPickingWorkspace(true); }} disabled={controlsDisabled}>
-                        <FolderOpen size={18} /><span><strong>{t("SettingsView.working_directory")}</strong><small>{workspace ?? t("Composer.not_selected")}</small></span>
+                      <button
+                        type="button"
+                        aria-label={t("SettingsView.choose_working_directory")}
+                        title={isAcpConversation ? t("acp.workspace_locked_hint") : undefined}
+                        onClick={() => { setSettingsOpen(false); setPickingWorkspace(true); }}
+                        disabled={controlsDisabled || isAcpConversation}
+                      >
+                        <FolderOpen size={18} />
+                        <span>
+                          <strong>{t("SettingsView.working_directory")}</strong>
+                          <small>{workspace ?? t("Composer.not_selected")}{isAcpConversation ? ` · ${t("acp.workspace_locked_hint")}` : ""}</small>
+                        </span>
                       </button>
-                      <button type="button" data-execution-settings aria-label={t("Composer.advanced_execution_settings")} onClick={() => { setSettingsOpen(false); setEditingOverrides(true); }} disabled={controlsDisabled}>
-                        <Settings2 size={18} /><span><strong>{t("Composer.advanced_execution_settings")}</strong><small>{Object.keys(overrides).length ? t("Composer.overrides", { count: Number((Object.keys(overrides).length)), value1: (Object.keys(overrides).length) }) : t("dialogs.follow_agent_2")}</small></span>
-                      </button>
+                      {!isAcpAgent ? (
+                        <button type="button" data-execution-settings aria-label={t("Composer.advanced_execution_settings")} onClick={() => { setSettingsOpen(false); setEditingOverrides(true); }} disabled={controlsDisabled}>
+                          <Settings2 size={18} /><span><strong>{t("Composer.advanced_execution_settings")}</strong><small>{Object.keys(overrides).length ? t("Composer.overrides", { count: Number((Object.keys(overrides).length)), value1: (Object.keys(overrides).length) }) : t("dialogs.follow_agent_2")}</small></span>
+                        </button>
+                      ) : null}
                       </>}
                     </Popover.Content></Popover.Portal>
                   </Popover.Root>
@@ -766,28 +855,40 @@ export const Composer = memo(function Composer({
                     </Popover.Trigger>
                     <Popover.Portal>
                       <Popover.Content className="composer-more-popover" side="bottom" align="end" sideOffset={10} inert={!moreOpen ? true : undefined} aria-hidden={!moreOpen || undefined}><PopoverLayer open={moreOpen} onClose={() => setMoreOpen(false)} />
-                        {roleplayAvailable ? (
+                        {!isAcpConversation && roleplayAvailable ? (
                           <button type="button" aria-label={t("RoleplayConversationDialog.roleplay_conversation_settings")} onClick={() => { setMoreOpen(false); onOpenRoleplay(); }} disabled={controlsDisabled}>
                             <Drama size={16} aria-hidden="true" />
                             <span><strong>{t("Composer.character_chat")}</strong><small>{t("Composer.presets_personas_world_books_and_scenarios")}</small></span>
                           </button>
                         ) : null}
-                        {quickReplies.filter((reply) => !reply.pinned).map((reply) => (
+                        {!isAcpConversation ? quickReplies.filter((reply) => !reply.pinned).map((reply) => (
                           <button type="button" key={reply.id} title={reply.tooltip || reply.label} onClick={() => { setMoreOpen(false); void useQuickReply(reply); }} disabled={controlsDisabled}>
                             <Zap size={16} aria-hidden="true" />
                             <span><strong>{reply.label}</strong><small>{reply.mode === "insert" ? t("RoleplayTab.insert_into_draft") : reply.mode === "send" ? t("RoleplayTab.send_immediately") : t("RoleplayTab.restricted_script")}</small></span>
                           </button>
-                        ))}
-                        <button
-                          type="button"
-                          aria-label={t("Composer.compact_context_now")}
-                          onClick={() => { setMoreOpen(false); onCompact(); }}
-                          disabled={generating || sending || compacting || !canCompact}
-                          title={canCompact ? t("Composer.compact_context_now") : t("Composer.smart_or_summary_mode_can_compact_after_at_least_three")}
-                        >
-                          {compacting ? <LoaderCircle className="spin" size={16} /> : <Minimize2 size={16} />}
-                          <span><strong>{t("Composer.compact_context")}</strong><small>{canCompact ? t("Composer.generate_conversation_summary_now") : t("Composer.currently_unavailable")}</small></span>
-                        </button>
+                        )) : null}
+                        {isAcpConversation ? (
+                          <button
+                            type="button"
+                            aria-label={t("acp.reset_session")}
+                            onClick={() => { setMoreOpen(false); void resetAcpSession(); }}
+                            disabled={generating || sending || controlsDisabled}
+                          >
+                            <RotateCcw size={16} aria-hidden="true" />
+                            <span><strong>{t("acp.reset_session")}</strong><small>{t("acp.context_managed")}</small></span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={t("Composer.compact_context_now")}
+                            onClick={() => { setMoreOpen(false); onCompact(); }}
+                            disabled={generating || sending || compacting || !canCompact}
+                            title={canCompact ? t("Composer.compact_context_now") : t("Composer.smart_or_summary_mode_can_compact_after_at_least_three")}
+                          >
+                            {compacting ? <LoaderCircle className="spin" size={16} /> : <Minimize2 size={16} />}
+                            <span><strong>{t("Composer.compact_context")}</strong><small>{canCompact ? t("Composer.generate_conversation_summary_now") : t("Composer.currently_unavailable")}</small></span>
+                          </button>
+                        )}
                       </Popover.Content>
                     </Popover.Portal>
                   </Popover.Root>), actionsHost) : null}
@@ -818,6 +919,65 @@ export const Composer = memo(function Composer({
     </div>
   );
 });
+
+function AcpComposerPickers({
+  options,
+  overrides,
+  defaults,
+  disabled,
+  onChange
+}: {
+  options: AcpConfigOptionDto[];
+  overrides: ConversationExecutionOverrides;
+  defaults?: {
+    defaultModelValue?: string | null;
+    defaultEffortValue?: string | null;
+    defaultModeValue?: string | null;
+  } | undefined;
+  disabled: boolean;
+  onChange: (key: "acpModelValue" | "acpEffortValue" | "acpModeValue", value: string) => void;
+}) {
+  useLocale();
+  const specs: Array<{
+    category: string;
+    key: "acpModelValue" | "acpEffortValue" | "acpModeValue";
+    label: string;
+    defaultVal: string | null | undefined;
+  }> = [
+    { category: "model", key: "acpModelValue", label: t("acp.default_model"), defaultVal: defaults?.defaultModelValue },
+    { category: "thought_level", key: "acpEffortValue", label: t("acp.default_effort"), defaultVal: defaults?.defaultEffortValue },
+    { category: "mode", key: "acpModeValue", label: t("acp.default_mode"), defaultVal: defaults?.defaultModeValue }
+  ];
+
+  return (
+    <>
+      {specs.map(({ category, key, label, defaultVal }) => {
+        const option = options.find((item) => item.category === category || item.id === category);
+        if (!option || option.options.length === 0) return null;
+        const current = overrides[key] ?? "";
+        const inheritedLabel = defaultVal
+          ? (option.options.find((choice) => choice.value === defaultVal)?.name ?? defaultVal)
+          : (option.options.find((choice) => choice.value === option.currentValue)?.name ?? t("acp.follow_backend_default"));
+        return (
+          <select
+            key={key}
+            className="chip acp-config-select"
+            aria-label={label}
+            title={label}
+            disabled={disabled}
+            value={current}
+            onChange={(event) => onChange(key, event.target.value)}
+          >
+            <option value="">{inheritedLabel}</option>
+            {option.options.map((choice) => (
+              <option key={choice.value} value={choice.value}>{choice.name}</option>
+            ))}
+          </select>
+        );
+      })}
+    </>
+  );
+}
 
 /**
  * Replaces the input while a tool call waits for approval — the reader cannot

@@ -7,6 +7,7 @@ import type { ServerTool } from "./tools";
 interface Session {
   client: McpClient;
   transport: Transport;
+  transportKind: "http" | "sse";
   fingerprint: string;
 }
 
@@ -69,6 +70,9 @@ export class McpManager {
             label: `${server.name} / ${remote.title ?? remote.name}`,
             category: "mcp",
             available: true,
+            sourceKind: "mcp",
+            sourceId: server.id,
+            sourceName: server.name,
             requiresApproval: () => remote.annotations?.readOnlyHint !== true || remote.annotations?.destructiveHint === true,
             execute: async (input, signal) => {
               const live = await this.session(server.id);
@@ -89,12 +93,13 @@ export class McpManager {
     return result;
   }
 
-  async test(serverId: string): Promise<{ ok: true; tools: number; serverName: string }> {
+  async test(serverId: string): Promise<{ ok: true; tools: number; serverName: string; transport?: "http" | "sse" }> {
     this.invalidate(serverId);
     const session = await this.session(serverId);
     const result = await session.client.listTools(undefined, { timeout: 60_000, cacheMode: "refresh" });
     this.store.setMcpServerError(serverId, null);
-    return { ok: true, tools: result.tools.length, serverName: session.client.getServerVersion()?.name ?? "MCP" };
+    this.store.setMcpServerTransport(serverId, session.transportKind);
+    return { ok: true, tools: result.tools.length, serverName: session.client.getServerVersion()?.name ?? "MCP", transport: session.transportKind };
   }
 
   invalidate(serverId: string): void {
@@ -120,12 +125,14 @@ export class McpManager {
     const requestInit: RequestInit = { headers: server.headers };
     let client = this.dependencies.createClient();
     let transport = this.dependencies.createHttpTransport(new URL(server.url), requestInit);
+    let transportKind: "http" | "sse" = "http";
     try {
       await client.connect(transport);
     } catch (firstError) {
       await client.close().catch(() => {});
       client = this.dependencies.createClient();
       transport = this.dependencies.createSseTransport(new URL(server.url), requestInit);
+      transportKind = "sse";
       try {
         await client.connect(transport);
       } catch {
@@ -133,7 +140,8 @@ export class McpManager {
         throw describeNetworkError(firstError, server.url) ?? firstError;
       }
     }
-    const session = { client, transport, fingerprint };
+    this.store.setMcpServerTransport(serverId, transportKind);
+    const session = { client, transport, transportKind, fingerprint };
     this.sessions.set(serverId, session);
     return session;
   }

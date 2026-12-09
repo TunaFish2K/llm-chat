@@ -7,7 +7,7 @@ import { t, useLocale, localized } from "../lib/i18n";
 import { browseOfflineBranch } from "../lib/app-state";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ArrowDown } from "lucide-react";
-import type { AgentDto, ConversationRoleplayState, ForkConversationInput, MessageDto } from "@llm-chat/contracts";
+import { agentRuntime, type AgentDto, type ConversationRoleplayState, type ForkConversationInput, type MessageDto } from "@llm-chat/contracts";
 import { readComposerDraft } from "../lib/composer-drafts";
 import { endpoints } from "../lib/api";
 import {
@@ -172,7 +172,7 @@ export function ChatView({
     const summary = conversations.length && conversation?.agentId
       ? appStore.get().agents.find((agent) => agent.id === conversation.agentId)
       : undefined;
-    if (!conversation || !summary?.roleplayEnabled) {
+    if (!conversation || !summary?.roleplayEnabled || agentRuntime(summary.execution) === "acp") {
       setRoleplaySession(null);
       return;
     }
@@ -472,7 +472,7 @@ function NewConversationWelcome({
     { label: t("ChatView.starter_prompt_2_label"), text: t("ChatView.starter_prompt_2_text") },
     { label: t("ChatView.starter_prompt_3_label"), text: t("ChatView.starter_prompt_3_text") }
   ];
-  const greetings = selected && settings ? greetingOptions(selected, settings) : [];
+  const greetings = selected && agentRuntime(selected.execution) !== "acp" && settings ? greetingOptions(selected, settings) : [];
   const activeIndex = Math.max(0, greetings.findIndex((item) => item.sourceIndex === greetingIndex));
   const greeting = greetings[activeIndex];
   if (selected && greeting) {

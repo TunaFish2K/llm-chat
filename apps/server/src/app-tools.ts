@@ -3,8 +3,10 @@ import type { ConversationService } from "./conversations";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 import {
+  agentInputPatchSchema,
   agentInputSchema,
   agentRoleplayConfigSchema,
+  agentRuntime,
   appSettingsUpdateSchema,
   connectionInputSchema,
   connectionInputPatchSchema,
@@ -124,9 +126,24 @@ export class AppTools {
     const action = string(input, "action");
     if (action === "list") return json(this.deps.store.listAgents());
     if (action === "get") return json(requiredResource(this.deps.store.getAgent(id(input)), "agent_not_found", "Agent 不存在"));
-    if (action === "create") return this.changed("agents", this.deps.store.createAgent(agentInputSchema.parse(object(input))));
+    if (action === "create") {
+      const parsed = agentInputSchema.parse(object(input));
+      if (agentRuntime(parsed.execution) === "acp") {
+        throw withMessage(new StoreError("acp_tool_forbidden", "无法通过工具创建或修改 ACP Agent"), "error.acp_profile_not_found");
+      }
+      return this.changed("agents", this.deps.store.createAgent(parsed));
+    }
     if (action === "update") {
-      const agent = this.deps.store.updateAgent(id(input), agentInputSchema.partial().parse(object(input)));
+      const targetId = id(input);
+      const current = this.deps.store.getAgent(targetId);
+      if (current && agentRuntime(current.execution) === "acp") {
+        throw withMessage(new StoreError("acp_tool_forbidden", "无法通过工具创建或修改 ACP Agent"), "error.acp_profile_not_found");
+      }
+      const patch = agentInputPatchSchema.parse(object(input));
+      if (patch.execution?.runtime === "acp" || patch.execution?.acp) {
+        throw withMessage(new StoreError("acp_tool_forbidden", "无法通过工具创建或修改 ACP Agent"), "error.acp_profile_not_found");
+      }
+      const agent = this.deps.store.updateAgent(targetId, patch);
       if (!agent) throw withMessage(new StoreError("agent_not_found", "Agent 不存在"), "error.agent_not_found");
       this.deps.tasks.notifyAgentPolicyChanged(agent.id);
       return this.changed("agents", agent, agent.id);

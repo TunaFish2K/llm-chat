@@ -113,7 +113,7 @@ describe("MCP manager sessions", () => {
     const harness = managerHarness(store, [stale, fresh]);
     await harness.manager.tools();
 
-    await expect(harness.manager.test(server.id)).resolves.toEqual({ ok: true, tools: 2, serverName: "Fresh MCP" });
+    await expect(harness.manager.test(server.id)).resolves.toEqual({ ok: true, tools: 2, serverName: "Fresh MCP", transport: "http" });
     expect(stale.close).toHaveBeenCalledOnce();
     expect(fresh.listTools).toHaveBeenCalledWith(undefined, { timeout: 60_000, cacheMode: "refresh" });
     expect(store.getMcpServer(server.id)?.lastError).toBeNull();

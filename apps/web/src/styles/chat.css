@@ -1791,6 +1791,8 @@
 .composer-settings-trigger { position: relative; }
 .composer-settings-trigger > b { position: absolute; right: 0; top: 0; font-size: var(--text-xs); }
 .composer-settings-popover small { white-space: normal; overflow-wrap: anywhere; }
+.composer-tools .acp-config-select { height: 34px; max-width: 180px; padding: 0 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: var(--text-sm); border-radius: var(--radius-md); flex: 0 1 auto; }
+.composer-tools .acp-config-select:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-2); }
 .conversation-action-slot { display: flex; flex: 0 0 auto; }
 .conversation-action-slot[data-reserved] { width: 32px; min-height: 32px; }
 .conversation-action-slot:empty:not([data-reserved]) { display: none; }

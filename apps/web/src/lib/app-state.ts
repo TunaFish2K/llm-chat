@@ -15,6 +15,7 @@ import { clearMutationQueues, serializeMutation } from "./mutation-queue";
 import { resolveConversationRoot } from "./conversation-tree";
 import { clearOfflineHistory, isOffline, offlineStore, persistOfflineMessages, offlineRequest, markOffline } from "./offline-history";
 import type {
+  AcpProfileDto,
   AgentSummaryDto,
   AppSettings,
   ConnectionDto,
@@ -44,6 +45,7 @@ export interface AppState {
   settings: AppSettings | null;
   agents: AgentSummaryDto[];
   connections: ConnectionDto[];
+  acpProfiles: AcpProfileDto[];
   models: ModelDto[];
   conversations: ConversationDto[];
   messages: Record<string, MessageDto[]>;
@@ -61,6 +63,7 @@ export const appStore = createStore<AppState>({
   settings: startup?.settings ?? null,
   agents: startup?.agents ?? [],
   connections: startup?.connections ?? [],
+  acpProfiles: startup?.acpProfiles ?? [],
   models: startup?.models ?? [],
   conversations: startup?.conversations ?? [],
   messages: {},
@@ -81,14 +84,15 @@ appStore.subscribe(() => {
   const state = appStore.get();
   if (state.settings !== lastSnapshot.settings) setImageUploadLimit(state.settings?.maxImageUploadMiB);
   const changed = state.sourceId !== lastSnapshot.sourceId || state.settings !== lastSnapshot.settings || state.agents !== lastSnapshot.agents
-    || state.connections !== lastSnapshot.connections || state.models !== lastSnapshot.models || state.conversations !== lastSnapshot.conversations;
+    || state.connections !== lastSnapshot.connections || state.acpProfiles !== lastSnapshot.acpProfiles
+    || state.models !== lastSnapshot.models || state.conversations !== lastSnapshot.conversations;
   lastSnapshot = state;
   if (!changed || state.auth !== "ready" || !state.sourceId || !state.settings) return;
   scheduleStartupCache(() => {
     const current = appStore.get();
     if (current.auth !== "ready" || !current.sourceId || !current.settings) return;
-    const { sourceId, settings, agents, connections, models, conversations } = current;
-    return { sourceId, settings, agents, connections, models, conversations } satisfies StartupSnapshot;
+    const { sourceId, settings, agents, connections, acpProfiles, models, conversations } = current;
+    return { sourceId, settings, agents, connections, acpProfiles, models, conversations } satisfies StartupSnapshot;
   });
 });
 
@@ -161,7 +165,9 @@ export async function bootstrap(conversationId?: string, background = false): Pr
       && appStore.get().messages[conversationId] !== cachedMessages) messages = undefined;
     if (cached) cachedMessages = messages;
     appStore.set(state => ({ auth: "ready", sourceId: data.sourceId ?? null, agents: stableItems(state.agents, data.agents),
-      connections: stableItems(state.connections, data.connections), models: stableItems(state.models, data.models),
+      connections: stableItems(state.connections, data.connections),
+      acpProfiles: stableItems(state.acpProfiles, data.acpProfiles ?? []),
+      models: stableItems(state.models, data.models),
       conversations: stableItems(state.conversations, data.conversations.map(item => overlayBranch(overlayConversation(item), data.conversations))),
       ...(conversationId && messages ? { messages: retainedMessages({ ...state.messages, [conversationId]: messages }) } : {}) }));
     acceptSettings(data.settings);
@@ -333,6 +339,13 @@ export async function refreshConnectionsAndModels(): Promise<void> {
   const [connections, models] = await Promise.all([endpoints.connections(), endpoints.models()]);
   if (session !== messageSession) return;
   appStore.set(state => ({ connections: stableItems(state.connections, connections), models: stableItems(state.models, models) }));
+}
+
+export async function refreshAcpProfiles(): Promise<void> {
+  const session = messageSession;
+  const acpProfiles = await endpoints.acpProfiles();
+  if (session !== messageSession) return;
+  appStore.set(state => ({ acpProfiles: stableItems(state.acpProfiles, acpProfiles) }));
 }
 
 let settingsReadSequence = 0;
@@ -779,6 +792,7 @@ export function startAppEvents(): void {
         eventRefreshes.schedule("settings", refreshSettings);
         eventRefreshes.schedule("agents", refreshAgents);
         eventRefreshes.schedule("models", refreshConnectionsAndModels);
+        eventRefreshes.schedule("acp", refreshAcpProfiles);
         eventRefreshes.schedule("tasks", refreshTaskCounts);
         eventRefreshes.schedule("image-sessions", refreshImageSessions);
         const id = currentConversationId(); if (id) refreshMessages(id);
@@ -804,6 +818,7 @@ export function startAppEvents(): void {
         if (event.resource === "conversations") eventRefreshes.schedule("conversations", refreshConversations);
         if (event.resource === "settings") eventRefreshes.schedule("settings", refreshSettings);
         if (event.resource === "connections" || event.resource === "models") eventRefreshes.schedule("models", refreshConnectionsAndModels);
+        if (event.resource === "acp") eventRefreshes.schedule("acp", refreshAcpProfiles);
         eventRefreshes.schedule(`resource:${event.resource}`, async () => {
           window.dispatchEvent(new CustomEvent("llm-chat:resource-changed", { detail: event }));
         });
@@ -851,7 +866,7 @@ export function initAuthGate(): () => void {
     stopNotificationSession();
     stopAppEvents();
     void clearOfflineHistory({ logout: true, broadcast: !(event instanceof CustomEvent && event.detail?.remote) }).catch(() => {});
-    appStore.set({ auth: "required", sourceId: null, messages: {}, conversations: [], settings: null, agents: [], connections: [], models: [] });
+    appStore.set({ auth: "required", sourceId: null, messages: {}, conversations: [], settings: null, agents: [], connections: [], acpProfiles: [], models: [] });
   };
   const unsubscribeAuth = onAuthRequired(requireAuth);
   window.addEventListener("llm-chat:offline-auth-required", requireAuth);

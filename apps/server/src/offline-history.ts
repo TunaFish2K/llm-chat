@@ -51,7 +51,7 @@ export function offlineManifest(store: Store) {
   const revisions = new Map((store.sqlite.prepare("SELECT id, cache_revision AS revision FROM conversations").all() as Array<{ id: string; revision: number }>).map((row) => [row.id, row.revision]));
   return {
     sourceId: offlineSourceId(store), settings: store.getSettings(), agents: store.listAgents(),
-    connections: store.listConnections(), models: store.listModels(),
+    connections: store.listConnections(), models: store.listModels(), acpProfiles: store.listAcpProfiles(),
     conversations: store.listConversations().map((conversation) => ({ ...conversation, cacheRevision: revisions.get(conversation.id)! }))
   };
 }

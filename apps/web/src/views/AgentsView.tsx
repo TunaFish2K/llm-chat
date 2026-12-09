@@ -1,7 +1,7 @@
 import { Presence } from "../lib/motion";
 import { t, useLocale, localized } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import type { AgentInput } from "@llm-chat/contracts";
+import { agentRuntime, type AgentInput } from "@llm-chat/contracts";
 import { endpoints } from "../lib/api";
 import { appStore, refreshAgents, toast, toastError } from "../lib/app-state";
 import { fileToBase64 } from "../lib/format";
@@ -53,13 +53,35 @@ export function defaultAgentInput(name: string): AgentInput {
   };
 }
 
+export function defaultAcpAgentInput(name: string, profileId: string): AgentInput {
+  const base = defaultAgentInput(name);
+  return {
+    ...base,
+    execution: {
+      ...base.execution,
+      runtime: "acp",
+      acp: {
+        profileId,
+        defaultModelValue: null,
+        defaultEffortValue: null,
+        defaultModeValue: null,
+        appendInstructions: "",
+        includeMemories: false,
+        exposeSkillDirectory: true
+      }
+    }
+  };
+}
+
 let listPosition = { query: "", page: 1 };
 export function AgentsView() {
   useLocale();
   const agents = useStore(appStore, (s) => s.agents);
   const models = useStore(appStore, (s) => s.models);
-  const [creating, setCreating] = useState(false);
+  const acpProfiles = useStore(appStore, (s) => s.acpProfiles);
+  const [creating, setCreating] = useState<"llm" | "acp" | false>(false);
   const [newName, setNewName] = useState("");
+  const [newAcpProfileId, setNewAcpProfileId] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -75,12 +97,17 @@ export function AgentsView() {
 
   const create = async () => {
     if (!newName.trim()) return;
+    if (creating === "acp" && !newAcpProfileId) return;
     setBusy(true);
     try {
-      const agent = await endpoints.createAgent(defaultAgentInput(newName.trim()));
+      const payload = creating === "acp"
+        ? defaultAcpAgentInput(newName.trim(), newAcpProfileId)
+        : defaultAgentInput(newName.trim());
+      const agent = await endpoints.createAgent(payload);
       void refreshAgents().catch(toastError);
       setCreating(false);
       setNewName("");
+      setNewAcpProfileId("");
       navigate(routes.agents(agent.id));
     } catch (error) {
       toastError(error);
@@ -138,10 +165,18 @@ export function AgentsView() {
           />
           <button className="btn" onClick={() => fileInput.current?.click()} disabled={busy}>{t("AgentsView.import_character_card")}</button>
           <button
+            className="btn"
+            onClick={() => {
+              setNewName("");
+              setNewAcpProfileId(acpProfiles.find((p) => p.enabled)?.id ?? acpProfiles[0]?.id ?? "");
+              setCreating("acp");
+            }}
+          >{t("acp.create_acp_agent")}</button>
+          <button
             className="btn primary"
             onClick={() => {
               setNewName("");
-              setCreating(true);
+              setCreating("llm");
             }}
           >{t("AgentsView.new_agent")}</button>
         </div>
@@ -176,20 +211,27 @@ export function AgentsView() {
                     <div className="list-row-title">
                       <strong className="agent-name-button">{agent.name}</strong>
                       {agent.protected ? <span className="meta">{t("SettingsView.built_in")}</span> : null}
+                      {agentRuntime(agent.execution) === "acp" ? <span className="tag accent">ACP</span> : null}
                     </div>
                     <div className="sub">
                       {agent.description
                         ? agent.description.slice(0, 120)
-                        : models.find((m) => m.id === agent.modelId)?.displayName ?? t("AgentsView.no_model_configured")}
+                        : agentRuntime(agent.execution) === "acp"
+                          ? (acpProfiles.find((p) => p.id === agent.execution.acp?.profileId)?.name ?? t("acp.select_profile"))
+                          : models.find((m) => m.id === agent.modelId)?.displayName ?? t("AgentsView.no_model_configured")}
                     </div>
                   </div>
                   </div>
                 </a>
                 <div className="list-row-actions">
-                  <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=json`)} download>{t("AgentsView.export_json")}</a>
-                  <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=png`)} download>{t("AgentsView.export_png")}</a>
-                  {agent.roleplayEnabled ? (
-                    <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=charx`)} download>{t("AgentsView.export_charx")}</a>
+                  {agentRuntime(agent.execution) !== "acp" ? (
+                    <>
+                      <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=json`)} download>{t("AgentsView.export_json")}</a>
+                      <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=png`)} download>{t("AgentsView.export_png")}</a>
+                      {agent.roleplayEnabled ? (
+                        <a className="btn small ghost" href={assetUrl(`/api/agents/${agent.id}/export?format=charx`)} download>{t("AgentsView.export_charx")}</a>
+                      ) : null}
+                    </>
                   ) : null}
                   {!agent.protected ? (
                     <IconButton label={t("WorkspaceSidebar.delete_2")} danger onClick={() => setDeleting(agent.id)}><Trash2 size={15} /></IconButton>
@@ -206,12 +248,16 @@ export function AgentsView() {
       </div>
       <Presence>{creating ? (
         <Modal
-          title={t("AgentsView.new_agent")}
+          title={creating === "acp" ? t("acp.create_acp_agent") : t("AgentsView.new_agent")}
           onClose={() => setCreating(false)}
           footer={
             <>
               <button className="btn" onClick={() => setCreating(false)}>{t("WorkspaceSidebar.cancel")}</button>
-              <button className="btn primary" disabled={busy || !newName.trim()} onClick={() => void create()}>{t("AgentsView.create")}</button>
+              <button
+                className="btn primary"
+                disabled={busy || !newName.trim() || (creating === "acp" && !newAcpProfileId)}
+                onClick={() => void create()}
+              >{t("AgentsView.create")}</button>
             </>
           }
         >
@@ -227,6 +273,35 @@ export function AgentsView() {
               }}
             />
           </div>
+          {creating === "acp" ? (
+            <div className="field">
+              <label htmlFor="new-agent-acp-profile">{t("acp.profile")}</label>
+              {acpProfiles.length === 0 ? (
+                <p className="hint">
+                  {t("acp.no_profiles_hint")}{" "}
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => { setCreating(false); navigate(routes.settings("connections")); }}
+                  >
+                    {t("acp.section_title")}
+                  </button>
+                </p>
+              ) : (
+                <select
+                  id="new-agent-acp-profile"
+                  className="select"
+                  value={newAcpProfileId}
+                  onChange={(event) => setNewAcpProfileId(event.target.value)}
+                >
+                  <option value="">{t("acp.select_profile")}</option>
+                  {acpProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>{profile.name}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : null}
         </Modal>
       ) : null}</Presence>
       <Presence>{deleting ? (

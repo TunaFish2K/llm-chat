@@ -56,6 +56,7 @@ export default defineConfig({
         "**/*.d.ts",
         "apps/server/src/index.ts",
         "apps/server/src/plugin-host.ts",
+        "apps/server/src/acp-mcp-stdio-shim.ts",
         "apps/web/src/main.tsx",
         "apps/web/src/sw.ts",
         // View workflows are exercised by the isolated Playwright suite. The

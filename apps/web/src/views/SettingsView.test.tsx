@@ -475,6 +475,7 @@ describe("SettingsView", () => {
       name: "Obsidian仓库(Readonly)",
       url: "http://127.0.0.1:18530/api/mcp",
       enabled: true,
+      acpPassthrough: false,
       headers: {}
     });
   });

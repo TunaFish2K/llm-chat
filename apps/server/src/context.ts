@@ -482,6 +482,9 @@ export async function compactConversationContext(
   const conversation = store.getConversation(conversationId);
   if (!conversation) throw withMessage(new ContextError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
   const resolved = store.resolveGeneration(conversation);
+  if (!resolved.model || !resolved.connection) {
+    throw withMessage(new ContextError("context_compaction_disabled", "当前上下文策略不使用摘要压缩"), "error.the_current_context_strategy_does_not_use_summary_compaction");
+  }
   const policy = resolved.snapshot.execution.contextPolicy;
   if (policy !== "auto" && policy !== "summarize") {
     throw withMessage(new ContextError("context_compaction_disabled", "当前上下文策略不使用摘要压缩"), "error.the_current_context_strategy_does_not_use_summary_compaction");

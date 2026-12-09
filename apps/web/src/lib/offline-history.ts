@@ -304,6 +304,7 @@ export async function offlineRequest(path: string): Promise<unknown> {
   if (route === "/api/agents") return manifest.agents;
   if (route === "/api/models") return manifest.models;
   if (route === "/api/connections") return manifest.connections;
+  if (route === "/api/acp/profiles") return manifest.acpProfiles ?? [];
   if (route === "/api/conversations") return manifest.conversations;
   if (route === "/api/conversations/search") {
     const query = (url.searchParams.get("query") ?? "").trim().toLocaleLowerCase();

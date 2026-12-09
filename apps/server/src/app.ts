@@ -21,6 +21,10 @@ import fastifyHelmet from "@fastify/helmet";
 import fastifyRateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import {
+  acpProfileInputSchema,
+  acpProfilePatchSchema,
+  agentInputPatchSchema,
+  agentRuntimeSchema,
   appSettingsUpdateSchema,
   agentInputSchema,
   agentModelSelectionSchema,
@@ -91,6 +95,12 @@ import { AppTools } from "./app-tools";
 import { importSillyTavernPreset } from "./roleplay";
 import { executeRestrictedStscript } from "./stscript";
 import { providerRequestContextForConversation } from "./provider-context";
+import { AcpClientError, AcpClientManager } from "./acp-client-manager";
+import { AcpGenerationExecutor } from "./acp-generation-executor";
+import { AcpMcpBridge } from "./acp-mcp-bridge";
+import { cleanupAcpSkillRoot, cleanupOrphanedAcpSkillRoots } from "./acp-skill-staging";
+import { AcpTerminalAuthManager } from "./acp-terminal-auth";
+import { persistLargeToolOutput } from "./tools";
 import { ImageGenerationManager } from "./image-generation";
 import { imageModelCapabilities } from "./image-model-capabilities";
 
@@ -193,6 +203,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   const store = new Store(options.dataFile);
   recoverInterruptedWork(store.sqlite);
+  await cleanupOrphanedAcpSkillRoots(
+    store.dataDir,
+    new Set(store.listConversationAcpSessions().map((item) => item.skillRootPath).filter((p): p is string => Boolean(p)))
+  );
+  const acpMcpBridge = new AcpMcpBridge();
+  const acpClients = new AcpClientManager();
+  const acpTerminalAuth = new AcpTerminalAuthManager();
   const imageService = new ImageService(store);
   await imageService.initialize();
   const uploads = new FileUploads(store, imageService);
@@ -219,7 +236,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     options.skillDiscoveryRoot === undefined ? {} : { discoveryRoot: options.skillDiscoveryRoot });
   await skillManager.initialize();
   const conversations = new ConversationService({
-    store, environments, tasks: taskManager, imageJobs, files: imageService, events: eventHub,
+    store, environments, acpClients, tasks: taskManager, imageJobs, files: imageService, events: eventHub,
     startGeneration: (id) => runner.start(id)
   });
   const appTools = new AppTools({
@@ -230,6 +247,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const readonlyShell = new ReadonlyShellManager();
   await readonlyShell.initialize();
   const registry = new ToolRegistry(store, taskManager, pluginManager, skillManager, imageService, appTools, imageJobs, browser, readonlyShell, environments);
+  const acpExecutor = new AcpGenerationExecutor({
+    store,
+    acpClients,
+    mcpBridge: acpMcpBridge,
+    skills: skillManager,
+    buildTools: (_currentStore, record) => registry.tools(record),
+    persistToolOutput: persistLargeToolOutput,
+    imageService
+  });
   const runner = new GenerationRunner(store, {
     onStateChange: (id) => publishGenerationState(store, eventHub, id),
     onSettled: (conversationId) => { queue.changed(conversationId); queue.kick(conversationId); },
@@ -237,6 +263,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     prepareImages: (_currentStore, record, model, signal, onAnalysis, reuse) =>
       visionService.prepare(record, model, signal, onAnalysis, reuse),
     runtimePrompt: (_currentStore, record) => buildRuntimePrompt(record, taskManager.runtimePrompt(record.conversationId)),
+    runAcpGeneration: (record, callbacks) => acpExecutor.run(record, callbacks),
     imageService
   });
   const queue = new MessageQueue(store, runner, imageService, eventHub, (conversationId, assets) => {
@@ -244,7 +271,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!imageAssets.length) return;
     const conversation = store.getConversation(conversationId)!;
     const resolved = store.resolveGeneration(conversation);
-    assertImageConfiguration(store, resolved.agent.id, resolved.model.id, imageAssets);
+    assertImageConfiguration(store, resolved.agent.id, resolved.model?.id ?? null, imageAssets);
   });
   queue.initialize();
   const serviceSettings = new ServiceSettings(store);
@@ -307,6 +334,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     if (error instanceof ProviderError) {
       return reply.code(error.status && (error.status < 500 || error.status === 504) ? error.status : 502).send({
+        error: { code: error.code, message: error.message, ...(errorI18n(error) ? { i18n: errorI18n(error) } : {}) }
+      });
+    }
+    if (error instanceof AcpClientError) {
+      const status = error.isAuthRequired ? 401 : error.code === "acp_process_failed" ? 400 : 502;
+      return reply.code(status).send({
         error: { code: error.code, message: error.message, ...(errorI18n(error) ? { i18n: errorI18n(error) } : {}) }
       });
     }
@@ -467,6 +500,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       settings: store.getSettings(),
       agents: store.listAgents(),
       connections: store.listConnections(),
+      acpProfiles: store.listAcpProfiles(),
       models: store.listModels(),
       conversations: store.listConversations(),
       messages: conversation ? store.listMessages(conversation.id) : undefined
@@ -507,7 +541,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return agent;
   });
   app.patch<{ Params: { id: string } }>("/api/agents/:id", async (request) => {
-    const patch = agentInputSchema.partial().parse(request.body);
+    const patch = agentInputPatchSchema.parse(request.body);
     const agent = store.updateAgent(request.params.id, patch);
     if (!agent) throw withMessage(new StoreError("agent_not_found", "Agent 不存在"), "error.agent_not_found");
     taskManager.notifyAgentPolicyChanged(request.params.id);
@@ -632,7 +666,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return result;
   });
   app.patch("/api/tools/settings", async (request) => store.updateToolSettings(toolSettingsInputSchema.parse(request.body)));
-  app.get<{ Querystring: { agentId?: string } }>("/api/tools/catalog", async (request) => registry.catalog(request.query.agentId));
+  app.get<{ Querystring: { agentId?: string; runtime?: string } }>("/api/tools/catalog", async (request) => {
+    const runtime = request.query.runtime ? agentRuntimeSchema.parse(request.query.runtime) : undefined;
+    return registry.catalog(request.query.agentId, runtime);
+  });
   app.get("/api/plugins", async () => pluginManager.list());
   app.post("/api/plugins/install", async (request, reply) => {
     const value = z.object({ sourcePath: z.string().min(1).max(4096) }).parse(request.body);
@@ -716,6 +753,87 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post<{ Params: { id: string } }>("/api/mcp/servers/:id/test", async (request) => {
     if (!store.getMcpServer(request.params.id)) throw withMessage(new StoreError("mcp_server_not_found", "MCP 服务不存在"), "error.mcp_server_not_found");
     return mcpManager(store).test(request.params.id);
+  });
+
+  app.get("/api/acp/profiles", async () => store.listAcpProfiles());
+  app.post("/api/acp/profiles", async (request, reply) => {
+    const value = acpProfileInputSchema.parse(request.body);
+    const created = store.createAcpProfile(value);
+    eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: created.id });
+    return reply.code(201).send(created);
+  });
+  app.patch<{ Params: { id: string } }>("/api/acp/profiles/:id", async (request) => {
+    const value = acpProfilePatchSchema.parse(request.body);
+    const updated = store.updateAcpProfile(request.params.id, value);
+    if (!updated) throw withMessage(new StoreError("acp_profile_not_found", "ACP 连接不存在"), "error.acp_profile_not_found");
+    await acpClients.closeProfile(request.params.id);
+    eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: updated.id });
+    return updated;
+  });
+  app.delete<{ Params: { id: string } }>("/api/acp/profiles/:id", async (request, reply) => {
+    await acpClients.closeProfile(request.params.id);
+    if (!store.deleteAcpProfile(request.params.id)) {
+      throw withMessage(new StoreError("acp_profile_not_found", "ACP 连接不存在"), "error.acp_profile_not_found");
+    }
+    eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: request.params.id });
+    return reply.code(204).send();
+  });
+  app.post<{ Params: { id: string } }>("/api/acp/profiles/:id/probe", async (request) => {
+    const profile = store.getAcpProfile(request.params.id);
+    if (!profile) throw withMessage(new StoreError("acp_profile_not_found", "ACP 连接不存在"), "error.acp_profile_not_found");
+    const body = z.object({ discoverConfigOptions: z.boolean().default(false) }).parse(request.body ?? {});
+    try {
+      const result = await acpClients.probeProfile(profile, { discoverConfigOptions: body.discoverConfigOptions });
+      const saved = store.setAcpProfileProbeResult(profile.id, result.capabilities, result.authRequiredError)!;
+      eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: profile.id });
+      return {
+        ok: !result.authRequiredError,
+        profile: saved,
+        capabilities: result.capabilities,
+        authRequiredError: result.authRequiredError
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      store.setAcpProfileProbeResult(profile.id, profile.detectedCapabilities, message);
+      eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: profile.id });
+      throw error;
+    }
+  });
+  app.post<{ Params: { id: string } }>("/api/acp/profiles/:id/terminal-auth", async (request, reply) => {
+    const profile = store.getAcpProfile(request.params.id);
+    if (!profile) throw withMessage(new StoreError("acp_profile_not_found", "ACP 连接不存在"), "error.acp_profile_not_found");
+    const body = z.object({ methodId: z.string().trim().min(1).optional() }).parse(request.body ?? {});
+    let capabilities = profile.detectedCapabilities;
+    if (!capabilities || !capabilities.authMethods.length) {
+      const probed = await acpClients.probeProfile(profile, { discoverConfigOptions: false });
+      capabilities = probed.capabilities;
+      store.setAcpProfileProbeResult(profile.id, capabilities, probed.authRequiredError);
+      eventHub.emit({ type: "resource-changed", resource: "acp", resourceId: profile.id });
+    }
+    const method = body.methodId
+      ? capabilities.authMethods.find((item) => item.id === body.methodId && item.type === "terminal")
+      : capabilities.authMethods.find((item) => item.type === "terminal");
+    if (!method) {
+      throw withMessage(new StoreError("acp_terminal_auth_unsupported", "该 ACP 连接未声明终端登录方式"), "error.acp_terminal_auth_unsupported");
+    }
+    const session = acpTerminalAuth.start(profile, method);
+    return reply.code(201).send(session);
+  });
+  app.get<{ Params: { sessionId: string } }>("/api/acp/terminal-auth/:sessionId", async (request) => {
+    const session = acpTerminalAuth.get(request.params.sessionId);
+    if (!session) throw withMessage(new StoreError("acp_terminal_auth_not_found", "终端登录会话不存在"), "error.acp_terminal_auth_not_found");
+    return session;
+  });
+  app.post<{ Params: { sessionId: string } }>("/api/acp/terminal-auth/:sessionId/input", async (request) => {
+    const body = z.object({ data: z.string().max(4096) }).parse(request.body);
+    const session = acpTerminalAuth.sendInput(request.params.sessionId, body.data);
+    if (!session) throw withMessage(new StoreError("acp_terminal_auth_not_found", "终端登录会话不存在"), "error.acp_terminal_auth_not_found");
+    return session;
+  });
+  app.delete<{ Params: { sessionId: string } }>("/api/acp/terminal-auth/:sessionId", async (request) => {
+    const session = acpTerminalAuth.cancel(request.params.sessionId);
+    if (!session) throw withMessage(new StoreError("acp_terminal_auth_not_found", "终端登录会话不存在"), "error.acp_terminal_auth_not_found");
+    return session;
   });
 
   app.get("/api/connections", async () => store.listConnections());
@@ -978,6 +1096,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!store.getConversation(request.params.id)) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
     return store.listRoleplayScriptAudit(request.params.id);
   });
+  app.post<{ Params: { id: string } }>("/api/conversations/:id/acp/reset", async (request) => {
+    const conversation = store.getConversation(request.params.id);
+    if (!conversation) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
+    if (store.isConversationBusy(request.params.id)) {
+      throw withMessage(new StoreError("conversation_busy", "该会话还有生成或工具审批未完成"), "error.this_conversation_has_an_unfinished_generation_or_tool_approval_2");
+    }
+    const existing = store.getConversationAcpSession(request.params.id);
+    await acpClients.closeConversation(request.params.id, existing?.acpSessionId ?? null);
+    await cleanupAcpSkillRoot(existing?.skillRootPath);
+    store.deleteConversationAcpSession(request.params.id);
+    eventHub.emit({ type: "resource-changed", resource: "conversations", resourceId: request.params.id });
+    return store.getConversation(request.params.id)!;
+  });
   app.delete<{ Params: { id: string } }>("/api/conversations/:id", async (request, reply) => {
     await conversations.delete(request.params.id);
     return reply.code(204).send();
@@ -1187,7 +1318,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const conversation = store.getConversation(request.params.id);
       if (!conversation) throw withMessage(new StoreError("conversation_not_found", "会话不存在"), "error.conversation_not_found");
       const resolved = store.resolveGeneration(conversation);
-      assertImageConfiguration(store, resolved.agent.id, resolved.model.id, imageAssetIds);
+      assertImageConfiguration(store, resolved.agent.id, resolved.model?.id ?? null, imageAssetIds);
     }
     return store.createMessageGeneration(request.params.id, value.text, ids);
     });
@@ -1413,9 +1544,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           completedAt: Date.now()
         })!;
     const pending = store.listToolCalls(generationId).some((item) => item.approvalState === "pending");
+    const resolvedLive = runner.resolvePendingApproval(generationId, call.id, value.approved, value.reason);
     publishGenerationState(store, eventHub, generationId);
-    if (!pending) runner.start(generationId);
-    return { toolCall: updated, generationId, resumed: !pending };
+    if (!resolvedLive && !pending) runner.start(generationId);
+    return { toolCall: updated, generationId, resumed: resolvedLive || !pending };
   });
 
   registerContainerResourceRoutes(app, containerResources);
@@ -1436,6 +1568,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.addHook("onClose", async () => {
     await queue.close();
     await runner.close();
+    acpTerminalAuth.close();
+    await acpClients.closeAll();
+    await acpMcpBridge.close();
     await readonlyShell.close();
     await browser.close();
     await imageJobs.close();

@@ -226,11 +226,11 @@ describe("contract schemas", () => {
     expect(toolSettingsInputSchema.parse({ search: { baseUrl: "" } })).toEqual({});
     expect(toolSettingsInputSchema.safeParse({ enabled: { tool: "yes" } }).success).toBe(false);
     expect(mcpServerInputSchema.parse({ name: "Server1", url: "https://mcp.test" }))
-      .toEqual({ name: "Server1", url: "https://mcp.test", headers: {}, enabled: true });
+      .toEqual({ name: "Server1", url: "https://mcp.test", headers: {}, enabled: true, acpPassthrough: false });
     expect(mcpServerInputSchema.parse({ name: " Obsidian仓库(Readonly) ", url: " http://127.0.0.1:18530/api/mcp " }))
-      .toEqual({ name: "Obsidian仓库(Readonly)", url: "http://127.0.0.1:18530/api/mcp", headers: {}, enabled: true });
+      .toEqual({ name: "Obsidian仓库(Readonly)", url: "http://127.0.0.1:18530/api/mcp", headers: {}, enabled: true, acpPassthrough: false });
     expect(mcpServerInputSchema.parse({ name: "my-mcp_server", url: "https://mcp.test" }))
-      .toEqual({ name: "my-mcp_server", url: "https://mcp.test", headers: {}, enabled: true });
+      .toEqual({ name: "my-mcp_server", url: "https://mcp.test", headers: {}, enabled: true, acpPassthrough: false });
     expect(mcpServerPatchSchema.parse({ name: "Server2" })).toEqual({ name: "Server2" });
     expect(mcpServerPatchSchema.parse({ name: "Obsidian仓库(Readonly)" })).toEqual({ name: "Obsidian仓库(Readonly)" });
     expect(mcpServerPatchSchema.parse({ enabled: false })).toEqual({ enabled: false });

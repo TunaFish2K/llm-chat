@@ -1122,6 +1122,14 @@ function McpSection() {
                 <div className="list-row-title">
                   <strong>{server.name}</strong>
                   {server.enabled ? <span className="tag ok">{t("SettingsView.enabled")}</span> : <span className="tag">{t("SettingsView.disabled")}</span>}
+                  {server.detectedTransport === "http"
+                    ? <span className="tag">{t("acp.transport_http")}</span>
+                    : server.detectedTransport === "sse"
+                      ? <span className="tag">{t("acp.transport_sse")}</span>
+                      : <span className="tag">{t("acp.transport_unknown")}</span>}
+                  {server.acpPassthrough && server.detectedTransport !== "sse" ? (
+                    <span className="tag accent">{t("acp.mcp_passthrough")}</span>
+                  ) : null}
                 </div>
                 <div className="sub mono">{server.url}</div>
                 {server.headerNames.length > 0 ? <div className="sub">{t("SettingsView.headers", { value1: (server.headerNames.join(", ")) })}</div> : null}
@@ -1138,6 +1146,7 @@ function McpSection() {
                       .then((result) => {
                         if (result.ok) toast("success", localized("SettingsView.connected", { value1: (result.tools !== undefined ? t("detail.tools", { value1: (result.tools) }) : "") }));
                         else toast("error", result.error ?? t("SettingsView.connection_failed"));
+                        void load();
                       })
                       .catch(toastError)
                       .finally(() => setBusy(false));
@@ -1196,6 +1205,7 @@ function McpEditor({
   const [name, setName] = useState(server?.name ?? "");
   const [url, setUrl] = useState(server?.url ?? "");
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
+  const [acpPassthrough, setAcpPassthrough] = useState(Boolean(server?.acpPassthrough));
   const [headers, setHeaders] = useState<Array<{ name: string; value: string }>>([]);
   const [error, setError] = useErrorState(null);
   const [fieldErrors, setFieldErrors] = useState<{ name?: string | undefined; url?: string | undefined }>({});
@@ -1234,10 +1244,11 @@ function McpEditor({
           name: trimmedName,
           url: trimmedUrl,
           enabled,
+          acpPassthrough,
           ...(headers.length > 0 ? { headers: headerRecord } : {})
         });
       } else {
-        await endpoints.createMcpServer({ name: trimmedName, url: trimmedUrl, enabled, headers: headerRecord });
+        await endpoints.createMcpServer({ name: trimmedName, url: trimmedUrl, enabled, acpPassthrough, headers: headerRecord });
       }
       void onSaved().catch(toastError);
       toast("success", localized("SettingsView.mcp_server_saved"));
@@ -1308,6 +1319,18 @@ function McpEditor({
       </div>
       <label className="checkbox-row">
         <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />{t("SettingsView.enable")}</label>
+      <Field label="ACP" hint={t("acp.mcp_passthrough_hint")}>
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={acpPassthrough}
+            disabled={server?.detectedTransport === "sse"}
+            onChange={(event) => setAcpPassthrough(event.target.checked)}
+          />
+          {t("acp.mcp_passthrough")}
+          {server?.detectedTransport === "sse" ? ` (${t("acp.transport_sse")})` : ""}
+        </label>
+      </Field>
       <Field
         label={t("SettingsView.headers_2")}
         inlineHint

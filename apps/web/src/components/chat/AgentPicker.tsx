@@ -4,7 +4,7 @@ import { t, useLocale } from "../../lib/i18n";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Popover } from "radix-ui";
 import { Bot, Check, Search, X } from "lucide-react";
-import type { AgentSummaryDto } from "@llm-chat/contracts";
+import { agentRuntime, type AgentSummaryDto } from "@llm-chat/contracts";
 import { ChannelImg, useChannelAssetUrl } from "../ChannelImg";
 
 function AgentAvatar({ agent }: { agent: AgentSummaryDto | undefined }) {
@@ -18,9 +18,9 @@ function AgentAvatar({ agent }: { agent: AgentSummaryDto | undefined }) {
   </span>;
 }
 
-export function AgentPicker({ agents, value, disabled, onChange, menuItem = false }: {
+export function AgentPicker({ agents, value, disabled, onChange, menuItem = false, title }: {
   agents: AgentSummaryDto[]; value: string; disabled: boolean; onChange: (id: string) => void;
-  menuItem?: boolean;
+  menuItem?: boolean; title?: string | undefined;
 }) {
   useLocale();
   const [open, setOpen] = useState(false);
@@ -56,7 +56,7 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
   return <Popover.Root open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
     <Popover.Trigger asChild>
       <button type="button" className={menuItem ? "agent-menu-item" : "chip composer-agent-select agent-trigger"} aria-label={t("AgentPicker.select_agent")}
-        title={selected?.name ?? t("AgentPicker.select_agent")} disabled={disabled || !agents.length}>
+        title={title ?? selected?.name ?? t("AgentPicker.select_agent")} disabled={disabled || !agents.length}>
         {triggerIcon}
         {menuItem ? <span><strong>Agent</strong><small>{selected?.name ?? t("Composer.not_selected")}</small></span> : null}
       </button>
@@ -77,7 +77,7 @@ export function AgentPicker({ agents, value, disabled, onChange, menuItem = fals
         {matches.map((agent) => <button {...navigation.optionProps(agent.id)} aria-selected={agent.id === value} type="button" className="model-option agent-option" key={agent.id}
           aria-label={agent.name} aria-pressed={agent.id === value} data-selected={agent.id === value || undefined}
           onClick={() => { setOpen(false); if (agent.id !== value) onChange(agent.id); }}>
-          <AgentAvatar agent={agent} /><span><strong>{agent.name}</strong>{agent.description ? <small>{agent.description}</small> : null}</span>
+          <AgentAvatar agent={agent} /><span><strong>{agent.name}{agentRuntime(agent.execution) === "acp" ? <span className="tag" style={{ marginLeft: 6 }}>ACP</span> : null}</strong>{agent.description ? <small>{agent.description}</small> : null}</span>
           {agent.id === value ? <Check size={15} aria-hidden="true" /> : null}
         </button>)}
         {!matches.length ? <div className="picker-empty">{t("AgentPicker.no_matching_agents")}</div> : null}
