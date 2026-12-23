@@ -3,7 +3,6 @@ import { Popover } from "radix-ui";
 import { Bot, Check, ChevronDown, Search, Settings2, X } from "lucide-react";
 import {
   acpPreset,
-  type AcpAgentConfig,
   type AcpConfigOptionDto,
   type AcpProfileDto
 } from "@llm-chat/contracts";
@@ -19,23 +18,6 @@ export function findAcpConfigOption(
   category: string
 ): AcpConfigOptionDto | undefined {
   return options?.find((item) => item.category === category || item.id === category);
-}
-
-export function resolveAcpModelDisplay(
-  profile: AcpProfileDto | undefined,
-  agentAcp: Pick<AcpAgentConfig, "defaultModelValue"> | undefined,
-  overrideValue?: string | null
-): { value: string | null; label: string | null } {
-  const modelOption = findAcpConfigOption(profile?.detectedCapabilities?.configOptions, "model");
-  const effectiveValue = overrideValue || agentAcp?.defaultModelValue || modelOption?.currentValue || null;
-  if (effectiveValue) {
-    const matched = modelOption?.options.find((choice) => choice.value === effectiveValue);
-    return { value: effectiveValue, label: matched?.name ?? effectiveValue };
-  }
-  return {
-    value: null,
-    label: profile?.detectedCapabilities?.agentName || profile?.name || null
-  };
 }
 
 /**
@@ -76,13 +58,23 @@ export function AcpModelPicker({
   const choices = option?.options ?? [];
   const inheritedValue = defaultValue || option?.currentValue || null;
   const inheritedChoice = inheritedValue ? choices.find((item) => item.value === inheritedValue) : undefined;
+  const inheritedModelName = inheritedChoice?.name ?? inheritedValue;
   const effectiveValue = value || inheritedValue;
   const effectiveChoice = effectiveValue ? choices.find((item) => item.value === effectiveValue) : undefined;
-  const effectiveName = effectiveChoice?.name ?? effectiveValue ?? profile?.name ?? label;
-  const inheritedDescription = inheritedChoice?.name ?? inheritedValue ?? t("acp.follow_backend_default");
-  const fallbackEmptyLabel = emptyLabel ?? (defaultValue !== null ? t("dialogs.follow_agent_2") : t("acp.follow_backend_default"));
-  const selectedFieldLabel = value === null ? fallbackEmptyLabel : effectiveName;
+  const effectiveModelName = effectiveChoice?.name ?? effectiveValue;
+  const effectiveName = effectiveModelName ?? profile?.name ?? label;
+  const inheritanceLabel = emptyLabel ?? (defaultValue !== null ? t("dialogs.follow_agent_2") : t("acp.follow_backend_default"));
   const unavailable = Boolean(profile && !profile.enabled);
+  const fieldPrimaryLabel = value === null ? (inheritedModelName ?? inheritanceLabel) : effectiveName;
+  const fieldSubLabel = [
+    value === null && inheritedModelName ? inheritanceLabel : null,
+    unavailable ? t("SettingsView.unavailable") : null
+  ].filter(Boolean).join(" · ");
+  const currentHeaderText = effectiveModelName
+    ? t("ModelPicker.current_model", {
+        value1: unavailable ? `${effectiveModelName} · ${t("SettingsView.unavailable")}` : effectiveModelName
+      })
+    : null;
 
   const filtered = useMemo(() => {
     const pattern = literalSearchPattern(query);
@@ -120,8 +112,8 @@ export function AcpModelPicker({
           {appearance === "field" ? (
             <>
               <span className="model-field-value">
-                <span>{selectedFieldLabel}</span>
-                {unavailable ? <small>{t("SettingsView.unavailable")}</small> : null}
+                <span>{fieldPrimaryLabel}</span>
+                {fieldSubLabel ? <small>{fieldSubLabel}</small> : null}
               </span>
               <ChevronDown size={16} aria-hidden="true" />
             </>
@@ -150,7 +142,11 @@ export function AcpModelPicker({
           <header>
             <div>
               <strong>{label}</strong>
-              <span>{description ?? (profile ? `${profile.name} · ACP` : t("acp.select_profile"))}</span>
+              {currentHeaderText ? (
+                <span className="model-picker-current" title={currentHeaderText}>{currentHeaderText}</span>
+              ) : (
+                <span>{description ?? (profile ? `${profile.name} · ACP` : t("acp.select_profile"))}</span>
+              )}
             </div>
             <button
               type="button"
@@ -186,10 +182,18 @@ export function AcpModelPicker({
                 data-selected={value === null || undefined}
                 onClick={() => choose("empty")}
               >
-                <Bot size={18} aria-hidden="true" />
+                {inheritedModelName ? (
+                  <AcpModelBrandIcon modelKey={inheritedValue} displayName={inheritedModelName} preset={profile?.preset} />
+                ) : (
+                  <Bot size={18} aria-hidden="true" />
+                )}
                 <span>
-                  <strong>{fallbackEmptyLabel}</strong>
-                  <small>{inheritedDescription}</small>
+                  <strong>{inheritedModelName ?? inheritanceLabel}</strong>
+                  {inheritedModelName ? (
+                    <small>{inheritanceLabel}</small>
+                  ) : profile?.name ? (
+                    <small>{profile.name}</small>
+                  ) : null}
                 </span>
                 {value === null ? <Check size={15} aria-hidden="true" /> : null}
               </button>

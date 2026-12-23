@@ -47,7 +47,7 @@ import { ModelPicker } from "./ModelPicker";
 import { AgentPicker } from "./AgentPicker";
 import { AttachmentMenu, AttachmentList, useAttachments } from "./AttachmentEditor";
 import { DiscreteLevelPicker, ReasoningPicker } from "./ReasoningPicker";
-import { AcpModelPicker, findAcpConfigOption, resolveAcpModelDisplay } from "../AcpModelPicker";
+import { AcpModelPicker, findAcpConfigOption } from "../AcpModelPicker";
 import { useMessageQueue, MessageQueueList } from "./MessageQueueList";
 import { useComposerLayout } from "./useComposerLayout";
 import { useHoldSend } from "./useHoldSend";
@@ -71,7 +71,6 @@ export const Composer = memo(function Composer({
   greetingIndex,
   onGreetingIndexChange,
   onPreviewAgentChange,
-  onPreviewModelChange,
   compacting,
   canCompact,
   onCompact,
@@ -92,7 +91,6 @@ export const Composer = memo(function Composer({
   greetingIndex: number;
   onGreetingIndexChange: (index: number) => void;
   onPreviewAgentChange: (agentId: string | null) => void;
-  onPreviewModelChange?: (label: string | null) => void;
   compacting: boolean;
   canCompact: boolean;
   onCompact: () => void;
@@ -238,11 +236,6 @@ export const Composer = memo(function Composer({
         .filter((reply) => reply.enabled)
     : [];
 
-  const acpModelDisplay = isAcpAgent
-    ? resolveAcpModelDisplay(acpProfile, effectiveAgent?.execution.acp, overrides.acpModelValue)
-    : { value: null, label: null };
-  const previewModelLabel = isAcpAgent ? acpModelDisplay.label : effectiveModel?.displayName ?? null;
-
   const acpEffortInheritedValue = effectiveAgent?.execution.acp?.defaultEffortValue ?? acpEffortOption?.currentValue ?? null;
   const acpEffortEffectiveValue = overrides.acpEffortValue || acpEffortInheritedValue;
   const acpEffortEffectiveLabel = acpEffortOption?.options.find((item) => item.value === acpEffortEffectiveValue)?.name
@@ -278,11 +271,10 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!isNew) return;
     onPreviewAgentChange(effectiveAgent?.id ?? null);
-    onPreviewModelChange?.(previewModelLabel);
     if (greetings.length && !greetings.some((item) => item.sourceIndex === greetingIndex)) {
       onGreetingIndexChange(greetings[0]!.sourceIndex);
     }
-  }, [isNew, effectiveAgent?.id, previewModelLabel, greetingIndex, greetings.length]);
+  }, [isNew, effectiveAgent?.id, greetingIndex, greetings.length]);
 
   const generating = Boolean(active && active.status !== "waiting-approval" && active.status !== "waiting-continue");
   const stopGeneration = useCancelGeneration(conversation?.id ?? "", active?.id ?? "");
@@ -656,23 +648,9 @@ export const Composer = memo(function Composer({
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
   }, [text]);
   useEffect(() => {
-    const onInsertDraft = (event: Event) => {
-      const value = (event as CustomEvent<{ text?: string }>).detail?.text;
-      if (typeof value !== "string") return;
-      setText(value);
-      persistDraft(value);
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        el.setSelectionRange(value.length, value.length);
-      });
-    };
     const onFocusComposer = () => { textareaRef.current?.focus(); };
-    window.addEventListener("llm-chat:insert-draft", onInsertDraft);
     window.addEventListener("llm-chat:focus-composer", onFocusComposer);
     return () => {
-      window.removeEventListener("llm-chat:insert-draft", onInsertDraft);
       window.removeEventListener("llm-chat:focus-composer", onFocusComposer);
     };
   }, [conversation?.id]);

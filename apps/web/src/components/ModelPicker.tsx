@@ -1,7 +1,7 @@
 import { useSearchNavigation } from "./useSearchNavigation";
 import { PopoverLayer } from "../lib/motion";
 import { t, useLocale, getLocale } from "../lib/i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 import { Bot, Check, ChevronDown, RefreshCw, Search, Settings2, X } from "lucide-react";
 import type { ConnectionBalanceDto, ConnectionDto, ModelDto } from "@llm-chat/contracts";
@@ -25,7 +25,7 @@ export function ModelPicker({
   onChange: (modelId: string) => void;
   label: string;
   description?: string;
-  emptyOption?: { label: string; description?: string; selected: boolean; onSelect: () => void };
+  emptyOption?: { label: string; description?: string; icon?: ReactNode; selected: boolean; onSelect: () => void };
   appearance?: "icon" | "field";
   imageInputOnly?: boolean;
   /** Only models that can produce images, for the image studio. */
@@ -42,6 +42,12 @@ export function ModelPicker({
   const connection = connections.find((item) => item.id === effective?.connectionId);
   const unavailable = value !== null && (!effective?.enabled || !connection || (imageInputOnly && !effective.capabilities.imageInput) || (imageOutputOnly && !effective.capabilities.imageOutput));
   const selectedName = value === null ? emptyOption?.label ?? label : effective?.displayName ?? value;
+  const currentModelName = value !== null ? (effective?.displayName ?? value) : null;
+  const currentHeaderText = currentModelName
+    ? t("ModelPicker.current_model", {
+        value1: unavailable ? `${currentModelName} · ${t("SettingsView.unavailable")}` : currentModelName
+      })
+    : null;
   const groups = useMemo(() => {
     const eligible = models.filter(
       (model) => model.enabled && (!imageInputOnly || model.capabilities.imageInput) && (!imageOutputOnly || model.capabilities.imageOutput) && connections.some((connection) => connection.id === model.connectionId)
@@ -119,7 +125,11 @@ export function ModelPicker({
           <header>
             <div>
               <strong>{label}</strong>
-              {description ? <span>{description}</span> : null}
+              {currentHeaderText ? (
+                <span className="model-picker-current" title={currentHeaderText}>{currentHeaderText}</span>
+              ) : description ? (
+                <span>{description}</span>
+              ) : null}
             </div>
             <button type="button" className="icon-button" onClick={() => changeOpen(false)} aria-label={t("ModelPicker.close_model_picker")}>
               <X size={15} />
@@ -150,7 +160,7 @@ export function ModelPicker({
                 changeOpen(false);
               }}
             >
-              <Bot size={18} aria-hidden="true" />
+              {emptyOption.icon ?? <Bot size={18} aria-hidden="true" />}
               <span>
                 <strong>{emptyOption.label}</strong>
                 {emptyOption.description ? <small>{emptyOption.description}</small> : null}
@@ -163,14 +173,16 @@ export function ModelPicker({
                   <span><Highlight text={connection.name} query={query} /></span>
                   <Balance value={balances[connection.id]} />
                 </h3>
-                {items.map((model) => (
+                {items.map((model) => {
+                  const selected = !emptyOption?.selected && value === model.id;
+                  return (
                   <button
                     type="button"
                     {...navigation.optionProps(model.id)}
-                    aria-selected={value === model.id}
+                    aria-selected={selected}
                     className="model-option"
                     key={model.id}
-                    data-selected={value === model.id || undefined}
+                    data-selected={selected || undefined}
                     onClick={() => {
                       onChange(model.id);
                       changeOpen(false);
@@ -187,9 +199,10 @@ export function ModelPicker({
                       {model.capabilities.tools ? <i>{t("SettingsView.tools")}</i> : null}
                       {model.capabilities.reasoning ? <i>{t("TrajectoryView.reasoning")}</i> : null}
                     </span>
-                    {value === model.id ? <Check size={15} aria-hidden="true" /> : null}
+                    {selected ? <Check size={15} aria-hidden="true" /> : null}
                   </button>
-                ))}
+                  );
+                })}
               </section>
             ))}
             {!groups.length ? <div className="picker-empty">{t("ModelPicker.no_matching_available_models")}</div> : null}

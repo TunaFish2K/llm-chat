@@ -1292,4 +1292,14 @@ describe("ChatView", () => {
     expect(document.querySelector(".greeting-preview .msg-identity strong")).toHaveTextContent("测试助手");
     expect(screen.getByText("你好！")).toBeInTheDocument();
   });
+
+  it("renders a minimalist welcome state without model pill or prompt starters", () => {
+    seedStore([]);
+    appStore.set({ agents: [makeAgent({ firstMessage: "", alternateGreetings: [] })] });
+    const { container } = render(<ChatView conversationId={null} />);
+    expect(container.querySelector(".welcome")).not.toBeNull();
+    expect(container.querySelector(".welcome h1")).toHaveTextContent("测试助手");
+    expect(container.querySelector(".welcome-model-pill")).toBeNull();
+    expect(container.querySelector(".welcome-starters")).toBeNull();
+  });
 });

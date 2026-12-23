@@ -142,14 +142,16 @@ describe("ACP Web UI boundaries and design alignment", () => {
     // 2A: Avatar upload is available inside basic tab
     expect(screen.getByRole("button", { name: "上传 PNG 头像" })).toBeInTheDocument();
 
-    // Switch to ACP backend tab -> uses shared .model-field-trigger instead of raw <select>
+    // Switch to ACP backend tab -> uses shared .model-field-trigger showing the real default model
     await user.click(screen.getByRole("tab", { name: "ACP 后端" }));
     const modelFieldTrigger = screen.getByRole("button", { name: "默认 ACP 模型" });
     expect(modelFieldTrigger).toHaveClass("model-field-trigger");
     expect(modelFieldTrigger.querySelector(".model-brand-icon")).not.toBeNull();
+    expect(modelFieldTrigger.querySelector(".model-field-value > span")).toHaveTextContent("Gemini 3 Pro");
+    expect(modelFieldTrigger.querySelector(".model-field-value > small")).toHaveTextContent("跟随 ACP 默认");
   });
 
-  it("aligns welcome model pill and 4-icon composer toolbar (no raw selects) with normal agents", async () => {
+  it("keeps welcome clean and displays the real active and default model names inside AcpModelPicker", async () => {
     const user = userEvent.setup();
     const llmAgent = makeAgent({ id: "agent-llm", name: "标准助手" });
     const acpAgent = makeAcpAgentSummary();
@@ -164,10 +166,9 @@ describe("ACP Web UI boundaries and design alignment", () => {
 
     const { container } = render(<ChatView conversationId={null} />);
 
-    // Welcome screen displays the same .welcome-model-pill for ACP agents
-    const welcomePill = container.querySelector(".welcome-model-pill");
-    expect(welcomePill).not.toBeNull();
-    expect(welcomePill?.textContent).toBe("Gemini 3 Pro");
+    // Welcome screen stays minimalist without model pill or prompt starters
+    expect(container.querySelector(".welcome-model-pill")).toBeNull();
+    expect(container.querySelector(".welcome-starters")).toBeNull();
 
     // Composer left toolbar keeps exact 4 icon buttons and ZERO native <select> dropdowns
     const toolScroll = container.querySelector(".composer-tool-scroll");
@@ -175,16 +176,26 @@ describe("ACP Web UI boundaries and design alignment", () => {
     expect(toolScroll?.querySelectorAll("select").length).toBe(0);
     expect(toolScroll?.querySelectorAll(":scope > button").length).toBe(4);
 
-    // Slot 2: shared .model-trigger with brand icon opens .model-picker-popover
+    // Slot 2: shared .model-trigger opens .model-picker-popover with real current/default model names
     const modelBtn = screen.getByRole("button", { name: "选择模型" });
     expect(modelBtn).toHaveClass("model-trigger");
     expect(modelBtn.querySelector(".model-brand-icon")).not.toBeNull();
     await user.click(modelBtn);
+    const picker = await screen.findByRole("dialog", { name: "选择模型" });
+    expect(picker.querySelector(".model-picker-current")).toHaveTextContent("当前：Gemini 3 Pro");
+    const defaultOption = picker.querySelector(".picker-list > .model-option");
+    expect(defaultOption?.querySelector("strong")).toHaveTextContent("Gemini 3 Pro");
+    expect(defaultOption?.querySelector("small")).toHaveTextContent("跟随 ACP 默认");
+    expect(defaultOption).toHaveAttribute("aria-selected", "true");
+
     expect(await screen.findByRole("option", { name: /Claude Sonnet 4\.5/ })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: /Claude Sonnet 4\.5/ }));
-    await waitFor(() => {
-      expect(container.querySelector(".welcome-model-pill")?.textContent).toBe("Claude Sonnet 4.5");
-    });
+    await user.click(modelBtn);
+    const updatedPicker = await screen.findByRole("dialog", { name: "选择模型" });
+    expect(updatedPicker.querySelector(".model-picker-current")).toHaveTextContent("当前：Claude Sonnet 4.5");
+    expect(updatedPicker.querySelector(".picker-list > .model-option")).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("option", { name: /Claude Sonnet 4\.5/ })).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Escape}");
 
     // Slot 3: shared .reasoning-trigger opens .reasoning-popover with vertical segmented slider
     const reasoningBtn = screen.getByRole("button", { name: /推理档位/ });
