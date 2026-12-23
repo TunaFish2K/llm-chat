@@ -74,8 +74,13 @@ describe("ModelPicker", () => {
 
     const topOption = dialog.querySelector(".picker-list > .model-option");
     expect(topOption?.querySelector("strong")).toHaveTextContent("Claude 3.7 Sonnet");
-    expect(topOption?.querySelector("small")).toHaveTextContent("跟随 Agent");
+    expect(topOption?.querySelector("small")).toHaveTextContent("claude-3-7-sonnet · anthropic-messages");
     expect(topOption?.querySelector(".model-brand-icon")).not.toBeNull();
+    const topTrail = topOption?.querySelector(".model-option-trail");
+    expect(topTrail?.children[0]).toHaveClass("tag", "model-option-tag");
+    expect(topTrail?.children[0]).toHaveTextContent("默认");
+    expect(topTrail?.children[0]).toHaveAttribute("title", "跟随 Agent");
+    expect(topTrail?.children[1]?.tagName.toLowerCase()).toBe("svg");
     expect(topOption).toHaveAttribute("aria-selected", "true");
     expect(dialog.querySelectorAll('.model-option[aria-selected="true"]')).toHaveLength(1);
 

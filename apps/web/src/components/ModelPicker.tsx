@@ -25,7 +25,16 @@ export function ModelPicker({
   onChange: (modelId: string) => void;
   label: string;
   description?: string;
-  emptyOption?: { label: string; description?: string; icon?: ReactNode; selected: boolean; onSelect: () => void };
+  emptyOption?: {
+    label: string;
+    description?: string;
+    icon?: ReactNode;
+    badges?: ReactNode;
+    tag?: string;
+    tagTitle?: string;
+    selected: boolean;
+    onSelect: () => void;
+  };
   appearance?: "icon" | "field";
   imageInputOnly?: boolean;
   /** Only models that can produce images, for the image studio. */
@@ -165,7 +174,11 @@ export function ModelPicker({
                 <strong>{emptyOption.label}</strong>
                 {emptyOption.description ? <small>{emptyOption.description}</small> : null}
               </span>
-              {emptyOption.selected ? <Check size={15} aria-hidden="true" /> : null}
+              {emptyOption.badges ? <span className="model-badges">{emptyOption.badges}</span> : null}
+              <span className="model-option-trail">
+                {emptyOption.tag ? <span className="tag model-option-tag" title={emptyOption.tagTitle}>{emptyOption.tag}</span> : null}
+                {emptyOption.selected ? <Check size={15} aria-hidden="true" /> : null}
+              </span>
             </button> : null}
             {groups.map(({ connection, models: items }) => (
               <section className="model-group" key={connection.id}>
@@ -194,12 +207,11 @@ export function ModelPicker({
                       <small><Highlight text={model.modelKey} query={query} /> · <Highlight text={resolveModelProtocol(model, connection)} query={query} /></small>
                     </span>
                     <span className="model-badges">
-                      {model.capabilities.imageInput ? <i>{t("ModelPicker.images")}</i> : null}
-                      {model.capabilities.imageOutput ? <i>{t("ModelPicker.image_generation")}</i> : null}
-                      {model.capabilities.tools ? <i>{t("SettingsView.tools")}</i> : null}
-                      {model.capabilities.reasoning ? <i>{t("TrajectoryView.reasoning")}</i> : null}
+                      <ModelCapabilityBadges model={model} />
                     </span>
-                    {selected ? <Check size={15} aria-hidden="true" /> : null}
+                    <span className="model-option-trail">
+                      {selected ? <Check size={15} aria-hidden="true" /> : null}
+                    </span>
                   </button>
                   );
                 })}
@@ -219,6 +231,18 @@ export function ModelPicker({
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+export function ModelCapabilityBadges({ model }: { model: Pick<ModelDto, "capabilities"> }) {
+  useLocale();
+  return (
+    <>
+      {model.capabilities.imageInput ? <i>{t("ModelPicker.images")}</i> : null}
+      {model.capabilities.imageOutput ? <i>{t("ModelPicker.image_generation")}</i> : null}
+      {model.capabilities.tools ? <i>{t("SettingsView.tools")}</i> : null}
+      {model.capabilities.reasoning ? <i>{t("TrajectoryView.reasoning")}</i> : null}
+    </>
   );
 }
 

@@ -1023,6 +1023,7 @@
   "ReasoningPicker.reasoning_effort": "Reasoning effort: {{value1}}",
   "ModelPicker.select_model": "Select model",
   "ModelPicker.current_model": "Current: {{value1}}",
+  "ModelPicker.default_tag": "Default",
   "ModelPicker.agents_without_a_default_model_remember_your_selection": "Agents without a default model remember your selection",
   "ModelPicker.close_model_picker": "Close model picker",
   "ModelPicker.search_models_connections_or_protocols": "Search models, connections, or protocols",

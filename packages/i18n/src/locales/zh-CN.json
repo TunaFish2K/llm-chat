@@ -1023,6 +1023,7 @@
   "ReasoningPicker.reasoning_effort": "推理档位：{{value1}}",
   "ModelPicker.select_model": "选择模型",
   "ModelPicker.current_model": "当前：{{value1}}",
+  "ModelPicker.default_tag": "默认",
   "ModelPicker.agents_without_a_default_model_remember_your_selection": "无默认模型的 Agent 会记住选择",
   "ModelPicker.close_model_picker": "关闭模型选择",
   "ModelPicker.search_models_connections_or_protocols": "搜索模型、连接或协议",

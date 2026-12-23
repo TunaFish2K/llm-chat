@@ -148,7 +148,9 @@ describe("ACP Web UI boundaries and design alignment", () => {
     expect(modelFieldTrigger).toHaveClass("model-field-trigger");
     expect(modelFieldTrigger.querySelector(".model-brand-icon")).not.toBeNull();
     expect(modelFieldTrigger.querySelector(".model-field-value > span")).toHaveTextContent("Gemini 3 Pro");
-    expect(modelFieldTrigger.querySelector(".model-field-value > small")).toHaveTextContent("跟随 ACP 默认");
+    expect(modelFieldTrigger.querySelector(".model-field-value > small")).toHaveTextContent("gemini-3-pro");
+    expect(modelFieldTrigger.querySelector(".model-option-tag")).toHaveTextContent("默认");
+    expect(modelFieldTrigger.querySelector(".model-option-tag")).toHaveAttribute("title", "跟随 ACP 默认");
   });
 
   it("keeps welcome clean and displays the real active and default model names inside AcpModelPicker", async () => {
@@ -185,7 +187,12 @@ describe("ACP Web UI boundaries and design alignment", () => {
     expect(picker.querySelector(".model-picker-current")).toHaveTextContent("当前：Gemini 3 Pro");
     const defaultOption = picker.querySelector(".picker-list > .model-option");
     expect(defaultOption?.querySelector("strong")).toHaveTextContent("Gemini 3 Pro");
-    expect(defaultOption?.querySelector("small")).toHaveTextContent("跟随 ACP 默认");
+    expect(defaultOption?.querySelector("small")).toHaveTextContent("gemini-3-pro");
+    const defaultTrail = defaultOption?.querySelector(".model-option-trail");
+    expect(defaultTrail?.children[0]).toHaveClass("tag", "model-option-tag");
+    expect(defaultTrail?.children[0]).toHaveTextContent("默认");
+    expect(defaultTrail?.children[0]).toHaveAttribute("title", "跟随 ACP 默认");
+    expect(defaultTrail?.children[1]?.tagName.toLowerCase()).toBe("svg");
     expect(defaultOption).toHaveAttribute("aria-selected", "true");
 
     expect(await screen.findByRole("option", { name: /Claude Sonnet 4\.5/ })).toBeInTheDocument();

@@ -59,15 +59,18 @@ export function AcpModelPicker({
   const inheritedValue = defaultValue || option?.currentValue || null;
   const inheritedChoice = inheritedValue ? choices.find((item) => item.value === inheritedValue) : undefined;
   const inheritedModelName = inheritedChoice?.name ?? inheritedValue;
+  const inheritedSubtext = inheritedChoice?.description || inheritedValue;
   const effectiveValue = value || inheritedValue;
   const effectiveChoice = effectiveValue ? choices.find((item) => item.value === effectiveValue) : undefined;
   const effectiveModelName = effectiveChoice?.name ?? effectiveValue;
+  const effectiveSubtext = effectiveChoice?.description || effectiveValue;
   const effectiveName = effectiveModelName ?? profile?.name ?? label;
   const inheritanceLabel = emptyLabel ?? (defaultValue !== null ? t("dialogs.follow_agent_2") : t("acp.follow_backend_default"));
   const unavailable = Boolean(profile && !profile.enabled);
   const fieldPrimaryLabel = value === null ? (inheritedModelName ?? inheritanceLabel) : effectiveName;
+  const fieldSubtext = value === null ? inheritedSubtext : effectiveSubtext;
   const fieldSubLabel = [
-    value === null && inheritedModelName ? inheritanceLabel : null,
+    fieldSubtext && fieldSubtext !== fieldPrimaryLabel ? fieldSubtext : null,
     unavailable ? t("SettingsView.unavailable") : null
   ].filter(Boolean).join(" · ");
   const currentHeaderText = effectiveModelName
@@ -115,6 +118,9 @@ export function AcpModelPicker({
                 <span>{fieldPrimaryLabel}</span>
                 {fieldSubLabel ? <small>{fieldSubLabel}</small> : null}
               </span>
+              {value === null && inheritedModelName ? (
+                <span className="tag model-option-tag" title={inheritanceLabel}>{t("ModelPicker.default_tag")}</span>
+              ) : null}
               <ChevronDown size={16} aria-hidden="true" />
             </>
           ) : null}
@@ -190,12 +196,17 @@ export function AcpModelPicker({
                 <span>
                   <strong>{inheritedModelName ?? inheritanceLabel}</strong>
                   {inheritedModelName ? (
-                    <small>{inheritanceLabel}</small>
+                    inheritedSubtext ? <small>{inheritedSubtext}</small> : null
                   ) : profile?.name ? (
                     <small>{profile.name}</small>
                   ) : null}
                 </span>
-                {value === null ? <Check size={15} aria-hidden="true" /> : null}
+                <span className="model-option-trail">
+                  {inheritedModelName ? (
+                    <span className="tag model-option-tag" title={inheritanceLabel}>{t("ModelPicker.default_tag")}</span>
+                  ) : null}
+                  {value === null ? <Check size={15} aria-hidden="true" /> : null}
+                </span>
               </button>
             ) : null}
             {filtered.length > 0 ? (
@@ -219,7 +230,9 @@ export function AcpModelPicker({
                       <strong><Highlight text={choice.name} query={query} /></strong>
                       <small><Highlight text={choice.description || choice.value} query={query} /></small>
                     </span>
-                    {value === choice.value ? <Check size={15} aria-hidden="true" /> : null}
+                    <span className="model-option-trail">
+                      {value === choice.value ? <Check size={15} aria-hidden="true" /> : null}
+                    </span>
                   </button>
                 ))}
               </section>

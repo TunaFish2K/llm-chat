@@ -1430,7 +1430,7 @@
 .model-field-trigger > svg { flex-shrink: 0; }
 .model-field-value { flex: 1; min-width: 0; }
 .model-field-value > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-field-value > small { color: var(--text-muted); }
+.model-field-value > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 
 .model-picker-popover {
   max-width: min(calc(100vw - 24px), var(--radix-popover-content-available-width));
@@ -1462,13 +1462,33 @@
 .model-picker-popover[data-searching] .model-option small { white-space: normal; overflow-wrap: anywhere; }
 .model-picker-popover .model-option {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 15px;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
   gap: 6px 10px;
 }
 .model-picker-popover .model-option > .model-brand-icon { grid-column: 1; grid-row: 1 / span 2; }
 .model-picker-popover .model-option > span:nth-child(2) { grid-column: 2; grid-row: 1; }
 .model-picker-popover .model-option > .model-badges { grid-column: 2; grid-row: 2; flex-wrap: wrap; }
-.model-picker-popover .model-option > svg:last-child { grid-column: 3; grid-row: 1; }
+.model-picker-popover .model-option > .model-option-trail {
+  grid-column: 3;
+  grid-row: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 15px;
+  flex-shrink: 0;
+}
+.model-option-tag {
+  border-color: var(--border);
+  padding: 1px 6px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.model-option[data-selected] .model-option-tag {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .model-picker-popover .model-group h3 > span:first-child { margin-left: 0; min-width: 0; overflow-wrap: anywhere; }
 
 .model-mark {
